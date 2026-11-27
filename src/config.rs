@@ -29,6 +29,9 @@ pub struct AppConfig {
     /// Ativa logs detalhados de depuração.
     pub debug: bool,
 
+    /// Modo `--keys`: imprime somente as chaves dos documentos fiscais.
+    pub keys: bool,
+
     /// Se true, limita o rateio aos CSTs 01 a 09.
     pub excluir_cst_49: bool,
 
@@ -79,6 +82,7 @@ impl Default for AppConfig {
             app_name: String::new(),
             base_name: BASE_NAME.to_string(),
             debug: false,
+            keys: false,
             excluir_cst_49: false,
             excluir_saidas: false,
             memory_mode: ExcelMemoryMode::default(),
@@ -125,6 +129,7 @@ impl AppConfig {
             app_name: args.get_app_name(),
             all_files: found_files,
             debug: args.debug,
+            keys: args.keys,
             excluir_saidas: args.excluir_saidas,
             excluir_cst_49: args.excluir_cst_49,
             memory_mode: args.memory_mode,
@@ -139,7 +144,21 @@ impl AppConfig {
             jobs: args.jobs.map(|n| n.max(1)),
             base_name: BASE_NAME.to_string(),
             output_dir: PathBuf::from(OUTPUT_DIRECTORY),
-        })
+        }
+        .normalizar_modo_keys())
+    }
+
+    /// `--keys` imprime somente chaves em stdout: nenhum arquivo é gerado.
+    ///
+    /// Desativa Excel e CSV (inclusive `--xlsx-mensal` e `--concat-csv`).
+    pub fn normalizar_modo_keys(mut self) -> Self {
+        if self.keys {
+            self.no_excel = true;
+            self.print_csv = false;
+            self.xlsx_mensal = false;
+            self.concat_csv = false;
+        }
+        self
     }
 
     /// Executa a busca por arquivos TXT usando o padrão global.
@@ -282,5 +301,57 @@ impl AppConfig {
 
     pub fn spill_dir(&self) -> PathBuf {
         self.output_dir.join("spill")
+    }
+}
+
+#[cfg(test)]
+mod tests_config {
+    use super::*;
+
+    #[test]
+    fn modo_keys_desativa_excel_e_csv() {
+        let config = AppConfig {
+            keys: true,
+            no_excel: false,
+            print_csv: true,
+            xlsx_mensal: true,
+            concat_csv: true,
+            ..Default::default()
+        }
+        .normalizar_modo_keys();
+
+        assert!(config.keys);
+        assert!(config.no_excel);
+        assert!(!config.print_csv);
+        assert!(!config.xlsx_mensal);
+        assert!(!config.concat_csv);
+    }
+
+    #[test]
+    fn modo_keys_preserva_filtros_e_stream() {
+        let config = AppConfig {
+            keys: true,
+            excluir_saidas: true,
+            operacoes_de_creditos: true,
+            stream: true,
+            ..Default::default()
+        }
+        .normalizar_modo_keys();
+
+        assert!(config.excluir_saidas && config.operacoes_de_creditos && config.stream);
+    }
+
+    #[test]
+    fn sem_keys_nada_muda() {
+        let config = AppConfig {
+            print_csv: true,
+            xlsx_mensal: true,
+            ..Default::default()
+        }
+        .normalizar_modo_keys();
+
+        assert!(!config.keys);
+        assert!(!config.no_excel);
+        assert!(config.print_csv && config.xlsx_mensal);
     }
 }

@@ -102,6 +102,25 @@ pub struct Arguments {
     )]
     pub find: bool,
 
+    /// Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.
+    ///
+    /// Print only the access keys of the fiscal documents, one per line.
+    ///
+    /// Imprime exclusivamente chaves de 44 dígitos numéricos, únicas e em ordem
+    /// crescente (sem tabelas; Excel e CSV são desativados automaticamente).
+    ///
+    /// Combine com -o e/ou -e para filtrar as chaves como nos arquivos finais.
+    ///
+    /// Funciona também com --stream.
+    #[arg(
+        short = 'k',
+        long,
+        verbatim_doc_comment,
+        requires = "range",
+        conflicts_with_all = ["find", "debug"]
+    )]
+    pub keys: bool,
+
     /**
     Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc).
 
@@ -302,5 +321,28 @@ mod tests_args {
         assert!(Arguments::try_parse_from(["efd", "-f"]).is_ok());
         assert!(Arguments::try_parse_from(["efd", "-r", "1", "--mem-factor", "4"]).is_err());
         assert!(Arguments::try_parse_from(["efd", "-r", "1", "-s", "--mem-factor", "4"]).is_ok());
+    }
+
+    #[test]
+    fn keys_exige_range_e_nao_combina_com_find_nem_debug() {
+        assert!(Arguments::try_parse_from(["efd", "-k"]).is_err());
+        assert!(Arguments::try_parse_from(["efd", "--keys"]).is_err());
+        assert!(Arguments::try_parse_from(["efd", "-r", "1", "-k"]).is_ok());
+        assert!(Arguments::try_parse_from(["efd", "-r", "1", "--keys"]).is_ok());
+        assert!(Arguments::try_parse_from(["efd", "-kr", "1"]).is_ok());
+        assert!(Arguments::try_parse_from(["efd", "-r", "1", "-k", "-f"]).is_err());
+        assert!(Arguments::try_parse_from(["efd", "-r", "1", "-k", "-d"]).is_err());
+    }
+
+    #[test]
+    fn keys_combina_com_filtros_stream_e_aceita_flags_de_arquivo() {
+        let args = Arguments::try_parse_from(["efd", "-r", "1", "-k", "-o", "-e", "-s"]).unwrap();
+        assert!(args.keys && args.operacoes_de_creditos && args.excluir_saidas && args.stream);
+
+        // Excel/CSV não conflitam no parse: a desativação é feita em `AppConfig`.
+        assert!(Arguments::try_parse_from(["efd", "-r", "1", "-k", "-p", "-n"]).is_ok());
+
+        let sem_keys = Arguments::try_parse_from(["efd", "-r", "1"]).unwrap();
+        assert!(!sem_keys.keys);
     }
 }

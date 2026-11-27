@@ -204,7 +204,7 @@ fn limpar_spill(dir: &Path) -> io::Result<()> {
 
 /// Nº de arquivos analisados em paralelo: cada um pode usar ~ tamanho x `mem_factor`
 /// de RAM; nada fica retido depois (tudo vai para o disco).
-fn planejar_workers(config: &AppConfig, files: &[PathBuf]) -> usize {
+pub(crate) fn planejar_workers(config: &AppConfig, files: &[PathBuf]) -> usize {
     let maior = files
         .iter()
         .map(|p| tamanho_do_arquivo(p))

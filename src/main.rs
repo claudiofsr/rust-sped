@@ -3,7 +3,7 @@ use clap::Parser;
 use claudiofsr_lib::my_print;
 use colored::*;
 use efd_contribuicoes::{
-    AppConfig, Arguments, DATE_FORMAT, EFDResult, executar_programa, format_error,
+    AppConfig, Arguments, DATE_FORMAT, EFDResult, executar_chaves, executar_programa, format_error,
 };
 use execution_time::ExecutionTime;
 use log::{LevelFilter, debug};
@@ -92,6 +92,13 @@ fn run(args: &Arguments) -> EFDResult<()> {
 
     if config.debug {
         debug!("Modo DEBUG ativado! Detalhes técnicos serão exibidos.");
+    }
+
+    // `--keys`: somente as chaves em stdout, uma por linha. Sem tabelas, arquivos
+    // ou rodapé, para permitir `efd_contribuicoes -r 1 -k | sort | wc -l`.
+    if config.keys {
+        let mut saida = std::io::BufWriter::new(std::io::stdout().lock());
+        return executar_chaves(&config, &mut saida);
     }
 
     // Se o usuário usou a flag -f (find), apenas listamos e encerramos.
