@@ -25,6 +25,9 @@ low-memory\:"Low memory profile focused on compact structures utilizing shared s
 in-memory\:"Fully buffered in-memory structure processed in parallel via Rayon. Offers the highest throughput at the cost of transient memory usage"))' \
 '*-r+[Selecione arquivos SPED EFD para analisar especificando o intervalo]:RANGE:_default' \
 '*--range=[Selecione arquivos SPED EFD para analisar especificando o intervalo]:RANGE:_default' \
+'--mem-factor=[Fator de expansão estimado\: RAM de pico = tamanho do arquivo x fator (modo --stream)]:MEM_FACTOR:_default' \
+'-j+[Máximo de arquivos analisados simultaneamente (padrão\: nº de CPUs)]:JOBS:_default' \
+'--jobs=[Máximo de arquivos analisados simultaneamente (padrão\: nº de CPUs)]:JOBS:_default' \
 '-c[Limpa a tela do terminal antes de apresentar a análise]' \
 '--clear_terminal[Limpa a tela do terminal antes de apresentar a análise]' \
 '-d[Ativar mensagens de debug (ex\: detalhes de correlações do Bloco M)]' \
@@ -35,12 +38,18 @@ in-memory\:"Fully buffered in-memory structure processed in parallel via Rayon. 
 '--excluir-cst-49[Excluir CST 49 do Rateio da Receita Bruta.]' \
 '-f[Listar arquivos SPED EFD encontrados no diretório atual.]' \
 '--find[Listar arquivos SPED EFD encontrados no diretório atual.]' \
+'(-f --find -d --debug)-k[Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.]' \
+'(-f --find -d --debug)--keys[Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.]' \
 '-o[Retém apenas itens que geram crédito (50 <= CST <= 66).]' \
 '--operacoes-de-creditos[Retém apenas itens que geram crédito (50 <= CST <= 66).]' \
 '-p[Gerar arquivo CSV.]' \
 '--csv[Gerar arquivo CSV.]' \
 '-n[Desativar a criação da planilha Excel (habilitada por padrão).]' \
 '--no-excel[Desativar a criação da planilha Excel (habilitada por padrão).]' \
+'-s[Modo streaming\: processa arquivos com uso limitado de RAM]' \
+'--stream[Modo streaming\: processa arquivos com uso limitado de RAM]' \
+'--xlsx-mensal[Gera um arquivo Excel mensal (com as 3 abas) por arquivo EFD em \`novo/spill\` (modo --stream)]' \
+'--concat-csv[Gera o CSV final único, idêntico ao do modo global (modo --stream; requer -p)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
