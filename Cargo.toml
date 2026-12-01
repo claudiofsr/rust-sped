@@ -91,7 +91,7 @@ features = [
 ]
 
 [dependencies.rust_xlsxwriter]
-version = "0.102"
+version = "0.105"
 features = [
     "constant_memory",
     "chrono",
