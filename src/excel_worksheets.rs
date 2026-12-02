@@ -325,6 +325,8 @@ where
     T: Serialize + Deserialize<'de> + ExcelExtension + Sync,
 {
     let headers = T::get_headers();
+    let num_cols = validar_num_colunas(headers.len())?;
+    let num_lines = u32::try_from(lines.len())?;
 
     // Pre-calculate column configurations once per worksheet chunk
     let col_configs: Vec<(u16, FormatKey)> = headers
@@ -333,22 +335,13 @@ where
         .map(|(i, &name)| (i as u16, get_format_key(name, sheet_type)))
         .collect();
 
-    let num_cols = headers.len();
-    let num_lines = lines.len();
-
-    setup_worksheet(
-        worksheet,
-        num_cols as u16,
-        num_lines as u32,
-        &col_configs,
-        registry,
-    )?;
+    setup_worksheet(worksheet, num_cols, num_lines, &col_configs, registry)?;
 
     // Writes headers and default column formats
     worksheet.deserialize_headers::<T>(0, 0)?;
 
     // Update progress bar at set intervals (e.g., every 1%) to reduce visual overhead
-    let delta: usize = (num_lines / 100).max(1);
+    let delta: usize = (num_lines / 100).max(1) as usize;
     let delta_u64: u64 = delta.try_into()?;
 
     // Functional traversal of lines to stream and style row contents
@@ -473,14 +466,7 @@ fn auto_fit<T>(
 where
     T: Serialize + Sync,
 {
-    // O Excel admite no máximo COLUNAS_MAX_EXCEL colunas; acima disso, o índice u16 truncaria.
-    if headers.len() > COLUNAS_MAX_EXCEL {
-        return Err(EFDError::Other(format!(
-            "auto_fit: {} colunas excedem o limite de {COLUNAS_MAX_EXCEL} do Excel.",
-            headers.len()
-        )));
-    }
-
+    let _ = validar_num_colunas(headers.len())?;
     let larguras = medir_larguras(lines, headers, configs);
 
     for (i, largura) in larguras.into_iter().enumerate() {
@@ -489,17 +475,31 @@ where
     Ok(())
 }
 
+/// Garante que a quantidade de colunas cabe no limite do Excel (`COLUNAS_MAX_EXCEL` <= `u16::MAX`).
+#[inline]
+fn validar_num_colunas(num_cols: usize) -> EFDResult<u16> {
+    if num_cols > COLUNAS_MAX_EXCEL {
+        return Err(EFDError::Other(format!(
+            "auto_fit: {} colunas excedem o limite de {COLUNAS_MAX_EXCEL} do Excel.",
+            num_cols
+        )));
+    }
+    Ok(num_cols as u16)
+}
+
 /// Largura final de cada coluna, em unidades do Excel (sem efeito colateral).
 fn medir_larguras<T>(lines: &[T], headers: &[&str], configs: &[(u16, FormatKey)]) -> Vec<f64>
 where
     T: Serialize + Sync,
 {
     let maximos: Vec<AtomicU64> = headers.iter().map(|_| AtomicU64::new(0)).collect();
+    let teto_dados = teto_largura_dados();
 
     lines.par_iter().for_each(|line| {
         let _ = line.serialize(LarguraLinha {
             configs,
             maximos: &maximos,
+            teto_dados,
             col: 0,
         });
     });
@@ -518,6 +518,12 @@ where
 #[inline]
 fn escala_da_fonte(tamanho: f64) -> f64 {
     (PIXELS_DO_DIGITO_PADRAO * tamanho / FONTE_PADRAO).round() / PIXELS_DO_DIGITO_PADRAO
+}
+
+/// Largura bruta de dados a partir da qual a coluna já satura em `WIDTH_MAX`.
+#[inline]
+fn teto_largura_dados() -> f64 {
+    (WIDTH_MAX - MARGEM) / escala_da_fonte(FONT_SIZE) + 1.0
 }
 
 /// Largura de um caractere, em múltiplos do dígito "0" (aproximação da fonte Calibri).
@@ -659,10 +665,32 @@ impl ser::Error for ErroMedicao {
     }
 }
 
-/// Serializador de linha: encaminha cada campo para [`LarguraCampo`] e acumula o máximo.
+macro_rules! impl_ser_erro {
+    ($($metodo:ident ( $($arg:ty),* ) -> $ret:ty;)*) => {
+        $(
+            fn $metodo(self $(, _: $arg)*) -> Result<$ret, ErroMedicao> {
+                Err(ErroMedicao)
+            }
+        )*
+    };
+}
+
+macro_rules! impl_ser_inteiros {
+    ($($metodo:ident : $ty:ty),* $(,)?) => {
+        $(
+            fn $metodo(self, v: $ty) -> Result<f64, ErroMedicao> {
+                Ok(largura_inteiro(i128::from(v), self.0))
+            }
+        )*
+    };
+}
+
+/// Serializador de linha: encaminha cada campo para [`LarguraCampo`] e acumula o máximo,
+/// interrompendo a medição na coluna assim que atinge `teto_dados` (`WIDTH_MAX`).
 struct LarguraLinha<'a> {
     configs: &'a [(u16, FormatKey)],
     maximos: &'a [AtomicU64],
+    teto_dados: f64,
     col: usize,
 }
 
@@ -677,15 +705,24 @@ impl<'a> SerializeStruct for LarguraLinha<'a> {
     ) -> Result<(), ErroMedicao> {
         if let (Some(&(_, chave)), Some(maximo)) =
             (self.configs.get(self.col), self.maximos.get(self.col))
-            && let Ok(largura) = value.serialize(LarguraCampo(chave))
         {
-            maximo.fetch_max(largura.max(0.0).to_bits(), Ordering::Relaxed);
+            let atual = f64::from_bits(maximo.load(Ordering::Relaxed));
+            if atual < self.teto_dados
+                && let Ok(largura) = value.serialize(LarguraCampo(chave))
+            {
+                maximo.fetch_max(largura.max(0.0).to_bits(), Ordering::Relaxed);
+            }
         }
         self.col += 1;
         Ok(())
     }
 
     fn end(self) -> Result<(), ErroMedicao> {
+        debug_assert_eq!(
+            self.col,
+            self.configs.len(),
+            "LarguraLinha: número de campos serializados difere dos cabeçalhos"
+        );
         Ok(())
     }
 }
@@ -709,66 +746,7 @@ impl<'a> Serializer for LarguraLinha<'a> {
         Ok(self)
     }
 
-    fn serialize_bool(self, _: bool) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_i8(self, _: i8) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_i16(self, _: i16) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_i32(self, _: i32) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_i64(self, _: i64) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_u8(self, _: u8) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_u16(self, _: u16) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_u32(self, _: u32) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_u64(self, _: u64) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_f32(self, _: f32) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_f64(self, _: f64) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_char(self, _: char) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_str(self, _: &str) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_bytes(self, _: &[u8]) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_none(self) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
     fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_unit(self) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_unit_struct(self, _: &'static str) -> Result<(), ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_unit_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-    ) -> Result<(), ErroMedicao> {
         Err(ErroMedicao)
     }
     fn serialize_newtype_struct<T: ?Sized + Serialize>(
@@ -787,40 +765,33 @@ impl<'a> Serializer for LarguraLinha<'a> {
     ) -> Result<(), ErroMedicao> {
         Err(ErroMedicao)
     }
-    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_tuple_struct(
-        self,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self::SerializeTupleStruct, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_tuple_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self::SerializeTupleVariant, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_struct_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self::SerializeStructVariant, ErroMedicao> {
-        Err(ErroMedicao)
-    }
+
+    impl_ser_erro!(
+        serialize_bool(bool) -> ();
+        serialize_i8(i8) -> ();
+        serialize_i16(i16) -> ();
+        serialize_i32(i32) -> ();
+        serialize_i64(i64) -> ();
+        serialize_u8(u8) -> ();
+        serialize_u16(u16) -> ();
+        serialize_u32(u32) -> ();
+        serialize_u64(u64) -> ();
+        serialize_f32(f32) -> ();
+        serialize_f64(f64) -> ();
+        serialize_char(char) -> ();
+        serialize_str(&str) -> ();
+        serialize_bytes(&[u8]) -> ();
+        serialize_none() -> ();
+        serialize_unit() -> ();
+        serialize_unit_struct(&'static str) -> ();
+        serialize_unit_variant(&'static str, u32, &'static str) -> ();
+        serialize_seq(Option<usize>) -> Self::SerializeSeq;
+        serialize_tuple(usize) -> Self::SerializeTuple;
+        serialize_tuple_struct(&'static str, usize) -> Self::SerializeTupleStruct;
+        serialize_tuple_variant(&'static str, u32, &'static str, usize) -> Self::SerializeTupleVariant;
+        serialize_map(Option<usize>) -> Self::SerializeMap;
+        serialize_struct_variant(&'static str, u32, &'static str, usize) -> Self::SerializeStructVariant;
+    );
 }
 
 /// Mede a largura de um único valor já no formato serializado para o Excel.
@@ -887,32 +858,19 @@ impl Serializer for LarguraCampo {
     type SerializeStruct = LarguraStruct;
     type SerializeStructVariant = ser::Impossible<f64, ErroMedicao>;
 
+    impl_ser_inteiros!(
+        serialize_i8: i8,
+        serialize_i16: i16,
+        serialize_i32: i32,
+        serialize_i64: i64,
+        serialize_u8: u8,
+        serialize_u16: u16,
+        serialize_u32: u32,
+        serialize_u64: u64,
+    );
+
     fn serialize_bool(self, v: bool) -> Result<f64, ErroMedicao> {
         Ok(if v { 4.0 } else { 5.0 })
-    }
-    fn serialize_i8(self, v: i8) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_i16(self, v: i16) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_i32(self, v: i32) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_i64(self, v: i64) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_u8(self, v: u8) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_u16(self, v: u16) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_u32(self, v: u32) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
-    }
-    fn serialize_u64(self, v: u64) -> Result<f64, ErroMedicao> {
-        Ok(largura_inteiro(i128::from(v), self.0))
     }
     fn serialize_f32(self, v: f32) -> Result<f64, ErroMedicao> {
         self.serialize_f64(f64::from(v))
@@ -978,28 +936,6 @@ impl Serializer for LarguraCampo {
             chave: self.0,
         })
     }
-    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_tuple_struct(
-        self,
-        _name: &'static str,
-        _len: usize,
-    ) -> Result<Self::SerializeTupleStruct, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_tuple_variant(
-        self,
-        _name: &'static str,
-        _variant_index: u32,
-        _variant: &'static str,
-        _len: usize,
-    ) -> Result<Self::SerializeTupleVariant, ErroMedicao> {
-        Err(ErroMedicao)
-    }
-    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, ErroMedicao> {
-        Err(ErroMedicao)
-    }
     fn serialize_struct(
         self,
         _name: &'static str,
@@ -1012,15 +948,14 @@ impl Serializer for LarguraCampo {
         };
         Ok(LarguraStruct(largura))
     }
-    fn serialize_struct_variant(
-        self,
-        _name: &'static str,
-        _variant_index: u32,
-        _variant: &'static str,
-        _len: usize,
-    ) -> Result<Self::SerializeStructVariant, ErroMedicao> {
-        Err(ErroMedicao)
-    }
+
+    impl_ser_erro!(
+        serialize_tuple(usize) -> Self::SerializeTuple;
+        serialize_tuple_struct(&'static str, usize) -> Self::SerializeTupleStruct;
+        serialize_tuple_variant(&'static str, u32, &'static str, usize) -> Self::SerializeTupleVariant;
+        serialize_map(Option<usize>) -> Self::SerializeMap;
+        serialize_struct_variant(&'static str, u32, &'static str, usize) -> Self::SerializeStructVariant;
+    );
 }
 
 #[cfg(test)]
@@ -1165,6 +1100,38 @@ mod tests_largura_serde {
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn curto_circuito_width_max_e_validacao_de_colunas() {
+        assert_eq!(
+            validar_num_colunas(COLUNAS_MAX_EXCEL).unwrap(),
+            COLUNAS_MAX_EXCEL as u16
+        );
+        assert!(validar_num_colunas(COLUNAS_MAX_EXCEL + 1).is_err());
+
+        let gigante = DocsFiscais {
+            descr_item: Arc::from("X".repeat(500)),
+            ..Default::default()
+        };
+        let pequeno = DocsFiscais {
+            descr_item: Arc::from("AB"),
+            ..Default::default()
+        };
+
+        let headers = DocsFiscais::get_headers();
+        let configs: Vec<(u16, FormatKey)> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ItensDocsFiscais)))
+            .collect();
+
+        let larguras = medir_larguras(&[gigante, pequeno], headers, &configs);
+        let idx_descr = headers
+            .iter()
+            .position(|&h| h == "Descrição do Item")
+            .unwrap();
+        assert!((larguras[idx_descr] - WIDTH_MAX).abs() < 1e-9);
     }
 }
 
