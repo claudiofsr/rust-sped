@@ -47,18 +47,19 @@ Exemplos:
   efd_contribuicoes -cr 1 3
       Limpa a tela e analisa os arquivos 1 a 3, gerando o Excel consolidado.
 
-  efd_contribuicoes -ceopsr 1 12 --concat-csv
-      Processa em streaming (RAM limitada), filtrando créditos (sem saídas),
-      e gera o CSV único consolidado além das planilhas de consolidação.
+  efd_contribuicoes -psr 4 6 --concat-csv
+      Processa em streaming (RAM limitada) e gera o CSV único consolidado 
+      além das planilhas de consolidação.
 
-  efd_contribuicoes -kopnr 1 3
-      Extrai todas as chaves únicas ordenadas em `novo/chaves.txt` (sem Excel).
+  efd_contribuicoes -kor 1 12
+      Extrai todas as chaves únicas ordenadas de operações
+      de crédito (CST 50 a 66) em `novo/chaves.txt`.
 
-  efd_contribuicoes -kyopnr 1 3
+  efd_contribuicoes -kyor 1 3
       Particiona as chaves por tipo em `novo/chaves-<tipo>-parte<NN>.txt`
       com o padrão de 999 linhas por arquivo.
 
-  efd_contribuicoes -kopnr 1 3 -y 5000
+  efd_contribuicoes -kor 1 3 -y 5000
       Mesmo particionamento por tipo, definindo o máximo de 5000 linhas por arquivo.";
 
 #[derive(Parser, Debug)]
