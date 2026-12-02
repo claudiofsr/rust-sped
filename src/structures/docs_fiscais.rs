@@ -1,19 +1,17 @@
 use chrono::NaiveDate;
 use claudiofsr_lib::{CFOP_VENDA_DE_IMOBILIZADO, OUTRAS_RECEITAS_REGEX, StrExtension, match_cast};
 use compact_str::CompactString;
-use csv::StringRecord;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use rust_decimal_macros::dec;
 use rust_xlsxwriter::serialize_option_datetime_to_excel;
 use serde::{Deserialize, Serialize, Serializer};
-use serde_aux::prelude::serde_introspect;
 use std::sync::Arc;
 use struct_iterable::Iterable;
 
 use crate::{
     CodigoDoCredito, CodigoSituacaoTributaria, ExcelExtension, FloatExt, GrupoDeContas,
-    IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, TipoDeCredito, TipoDeOperacao,
-    TipoDeRateio, TipoDoItem,
+    IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, TAMANHO_CHAVE, TipoDeCredito,
+    TipoDeOperacao, TipoDeRateio, TipoDoItem,
 };
 
 #[derive(Debug, Clone)]
@@ -332,11 +330,6 @@ impl DocsFiscais {
         self.registro.chars().next().unwrap_or('?')
     }
 
-    pub fn get_headers() -> StringRecord {
-        let colunas_vec = serde_introspect::<DocsFiscais>();
-        StringRecord::from(colunas_vec)
-    }
-
     pub fn get_values(&self) -> Vec<String> {
         self.iter()
             .map(|(_field, value)| {
@@ -496,7 +489,7 @@ impl DocsFiscais {
         );
 
         let chave = &self.chave_doc;
-        if chave.len() == 44 && chave.bytes().all(|b| b.is_ascii_digit()) {
+        if chave.len() == TAMANHO_CHAVE && chave.bytes().all(|b| b.is_ascii_digit()) {
             let formatted = format!(
                 "{}-{}-{}.{}.{}/{}-{}-{}-{}-{}.{}.{}-{}.{}.{}-{}",
                 &chave[0..2],

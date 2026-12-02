@@ -18,6 +18,8 @@ set edit:completion:arg-completer[efd_contribuicoes] = {|@words|
     }
     var completions = [
         &'efd_contribuicoes'= {
+            cand -y 'Máximo de linhas (chaves) por arquivo de saída do modo `--keys`'
+            cand --keys-lines 'Máximo de linhas (chaves) por arquivo de saída do modo `--keys`'
             cand -g 'Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)'
             cand --generate 'Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)'
             cand -m 'Seleciona o modo de consumo de memória para a geração da planilha Excel.'
@@ -37,8 +39,8 @@ set edit:completion:arg-completer[efd_contribuicoes] = {|@words|
             cand --excluir-cst-49 'Excluir CST 49 do Rateio da Receita Bruta.'
             cand -f 'Listar arquivos SPED EFD encontrados no diretório atual.'
             cand --find 'Listar arquivos SPED EFD encontrados no diretório atual.'
-            cand -k 'Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.'
-            cand --keys 'Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.'
+            cand -k 'Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.'
+            cand --keys 'Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.'
             cand -o 'Retém apenas itens que geram crédito (50 <= CST <= 66).'
             cand --operacoes-de-creditos 'Retém apenas itens que geram crédito (50 <= CST <= 66).'
             cand -p 'Gerar arquivo CSV.'

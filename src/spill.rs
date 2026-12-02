@@ -28,7 +28,8 @@ use indicatif::MultiProgress;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppConfig, BUFFER_CAPACITY, DELIMITER_CHAR, DocsFiscais, EFDError, EFDResult, ResultExt,
+    AppConfig, BUFFER_CAPACITY, DELIMITER_CHAR, DocsFiscais, EFDError, EFDResult, ExcelExtension,
+    ResultExt,
     analyze_all::{
         escrever_tabelas, imprimir_resumo_periodo, print_arquivos_selecionados, should_keep_record,
         write_csv,
@@ -408,7 +409,7 @@ fn numero_de_linha(campo: &[u8]) -> io::Result<usize> {
 ///
 /// `itens` deve estar na ordem global. É erro faltar o CSV de algum arquivo.
 fn concatenar_csv_global(destino: &Path, itens: &[&ItemShard]) -> EFDResult<()> {
-    let cabecalho = DocsFiscais::get_headers();
+    let cabecalho = DocsFiscais::header_record();
 
     let col_linhas = cabecalho
         .iter()

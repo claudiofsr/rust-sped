@@ -1,4 +1,5 @@
 use crate::{EFDResult, FORMAT_REGEX_SET};
+use csv::StringRecord;
 use rust_xlsxwriter::{Color, DocProperties, ExcelDateTime, Format, FormatAlign};
 use serde::{Deserialize, Serialize};
 use serde_aux::prelude::serde_introspect;
@@ -8,9 +9,19 @@ use std::collections::HashMap;
 pub const FONT_SIZE: f64 = 14.0;
 pub const HEADER_FONT_SIZE: f64 = 12.0;
 pub const MAX_NUMBER_OF_ROWS: usize = 1_000_000;
-pub const WIDTH_MIN: usize = 10;
-pub const WIDTH_MAX: usize = 100;
-pub const ADJUSTMENT: f64 = 1.60;
+/// Largura mínima e máxima de coluna, em unidades do Excel (largura do dígito "0" da fonte padrão).
+pub const WIDTH_MIN: f64 = 10.0;
+pub const WIDTH_MAX: f64 = 160.0;
+/// Tamanho da fonte padrão do Excel (Calibri 11): referência da unidade de largura.
+pub const FONTE_PADRAO: f64 = 11.0;
+/// Largura, em pixels, do dígito "0" da fonte padrão (Calibri 11, 96 dpi): base da unidade de largura.
+pub const PIXELS_DO_DIGITO_PADRAO: f64 = 6.8;
+/// Folga somada à largura calculada (bordas da célula e botão de filtro do cabeçalho).
+pub const MARGEM: f64 = 3.0;
+/// Largura de exibição de uma data `dd/mm/aaaa`.
+pub const LARGURA_DATE: f64 = 10.0;
+/// Número máximo de colunas admitidas pelo Excel (o índice u16 deve caber nesse limite).
+pub const COLUNAS_MAX_EXCEL: usize = 16_384;
 
 /// Cores de fundo para identificação visual de tipos de linha.
 pub const COLOR_SOMA: Color = Color::RGB(0xBFBFBF);
@@ -27,6 +38,14 @@ pub trait ExcelExtension {
         Self: Serialize + Deserialize<'de>,
     {
         serde_introspect::<Self>()
+    }
+
+    /// Cabeçalho como registro CSV, derivado de [`Self::get_headers`] (fonte única dos nomes).
+    fn header_record<'de>() -> StringRecord
+    where
+        Self: Serialize + Deserialize<'de>,
+    {
+        Self::get_headers().iter().copied().collect()
     }
 
     /// Trait para registros que decidem seu estilo visual (Cores de linha).
@@ -75,15 +94,76 @@ pub enum FormatKey {
     Date,
 }
 
+/// Regras de exibição de cada chave: alinhamento e string de formato do Excel.
+///
+/// Fonte única: a geometria de largura ([`FormatoNumerico`]) é derivada destas mesmas strings.
+const REGRAS: [(FormatKey, FormatAlign, Option<&'static str>); 5] = [
+    (FormatKey::Default, FormatAlign::Left, None),
+    (FormatKey::Center, FormatAlign::Center, None),
+    (FormatKey::Value, FormatAlign::Right, Some("#,##0.00")),
+    (FormatKey::Aliquota, FormatAlign::Center, Some("0.0000")),
+    (FormatKey::Date, FormatAlign::Center, Some("dd/mm/yyyy")),
+];
+
+/// Geometria de exibição de um formato numérico de célula.
+///
+/// Derivada da string de `num_format` em [`REGRAS`]: as casas decimais e o separador de
+/// milhar são lidos do formato aplicado à célula, de modo que a medição de largura em
+/// `excel_worksheets.rs` nunca pode divergir dele.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FormatoNumerico {
+    /// Casas decimais exibidas após o separador decimal.
+    pub casas: u32,
+    /// Meio-ULP de arredondamento: `0.5 / 10^casas` (o Excel arredonda antes de exibir).
+    pub meio_ulp: f64,
+    /// A parte inteira usa separador de milhar.
+    pub milhar: bool,
+}
+
+impl FormatoNumerico {
+    /// Deriva a geometria de um formato numérico do Excel.
+    ///
+    /// `"#,##0.00"` → 2 casas com milhar; `"0.0000"` → 4 casas sem milhar.
+    /// Retorna `None` se não há parte decimal (ex.: `"dd/mm/yyyy"`).
+    pub fn from_num_format(num_format: &str) -> Option<Self> {
+        let (inteira, decimais) = num_format.split_once('.')?;
+        let casas = decimais.chars().filter(|c| matches!(c, '0' | '#')).count() as u32;
+        if casas == 0 {
+            return None;
+        }
+        Some(Self {
+            casas,
+            meio_ulp: 0.5 / 10f64.powi(casas as i32),
+            milhar: inteira.contains(','),
+        })
+    }
+}
+
+/// Geometrias numéricas por chave, derivadas uma única vez das strings de [`REGRAS`].
+static FORMATOS_NUMERICOS: std::sync::LazyLock<HashMap<FormatKey, FormatoNumerico>> =
+    std::sync::LazyLock::new(|| {
+        REGRAS
+            .iter()
+            .filter_map(|&(chave, _, num_fmt)| {
+                num_fmt
+                    .and_then(FormatoNumerico::from_num_format)
+                    .map(|fmt| (chave, fmt))
+            })
+            .collect()
+    });
+
 impl FormatKey {
-    pub fn new() -> [(FormatKey, FormatAlign, Option<&'static str>); 5] {
-        [
-            (FormatKey::Default, FormatAlign::Left, None),
-            (FormatKey::Center, FormatAlign::Center, None),
-            (FormatKey::Value, FormatAlign::Right, Some("#,##0.00")),
-            (FormatKey::Aliquota, FormatAlign::Center, Some("0.0000")),
-            (FormatKey::Date, FormatAlign::Center, Some("dd/mm/yyyy")),
-        ]
+    /// Regras de exibição de todas as chaves (tabela estática, sem cópia por chamada).
+    pub const fn regras() -> &'static [(FormatKey, FormatAlign, Option<&'static str>)] {
+        &REGRAS
+    }
+
+    /// Geometria numérica da chave, derivada da respectiva string de formato.
+    ///
+    /// `None` para chaves sem formato numérico decimal (`Default`, `Center`, `Date`).
+    #[inline]
+    pub fn formato_numerico(self) -> Option<FormatoNumerico> {
+        FORMATOS_NUMERICOS.get(&self).copied()
     }
 }
 
@@ -117,10 +197,9 @@ impl FormatRegistry {
     /// Cria um novo registro com todos os formatos pré-calculados.
     pub fn new() -> Self {
         let mut matrix = HashMap::new();
-        let keys = FormatKey::new();
         let styles = RowStyle::new();
 
-        for (f_key, align, num_fmt) in keys {
+        for &(f_key, align, num_fmt) in FormatKey::regras() {
             for (r_style, color) in styles {
                 let mut f = Format::new()
                     .set_align(align)
@@ -204,3 +283,9 @@ pub fn get_format_key(col_name: &str, sheet_type: SheetType) -> FormatKey {
         })
         .unwrap_or(FormatKey::Default)
 }
+
+/// Run tests with:
+/// cargo test -- --show-output excel_format_tests
+#[cfg(test)]
+#[path = "tests/excel_format_tests.rs"]
+mod excel_format_tests;

@@ -1,10 +1,8 @@
 use compact_str::CompactString;
-use csv::StringRecord;
 use itertools::Itertools;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
-use serde_aux::prelude::serde_introspect;
 use std::collections::HashMap;
 use std::ops::AddAssign;
 use tabled::Tabled;
@@ -47,12 +45,6 @@ pub struct ValorDaReceita {
 }
 
 impl ValorDaReceita {
-    pub fn get_headers() -> StringRecord {
-        // use serde_aux::prelude::serde_introspect;
-        let colunas_vec = serde_introspect::<ValorDaReceita>();
-        StringRecord::from(colunas_vec)
-    }
-
     fn cst_sum(&mut self, other: Self) {
         self.csts.extend(other.csts);
         self.csts.sort_unstable();

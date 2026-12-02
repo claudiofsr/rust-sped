@@ -21,6 +21,8 @@ Register-ArgumentCompleter -Native -CommandName 'efd_contribuicoes' -ScriptBlock
 
     $completions = @(switch ($command) {
         'efd_contribuicoes' {
+            [CompletionResult]::new('-y', '-y', [CompletionResultType]::ParameterName, 'Máximo de linhas (chaves) por arquivo de saída do modo `--keys`')
+            [CompletionResult]::new('--keys-lines', '--keys-lines', [CompletionResultType]::ParameterName, 'Máximo de linhas (chaves) por arquivo de saída do modo `--keys`')
             [CompletionResult]::new('-g', '-g', [CompletionResultType]::ParameterName, 'Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)')
             [CompletionResult]::new('--generate', '--generate', [CompletionResultType]::ParameterName, 'Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)')
             [CompletionResult]::new('-m', '-m', [CompletionResultType]::ParameterName, 'Seleciona o modo de consumo de memória para a geração da planilha Excel.')
@@ -40,8 +42,8 @@ Register-ArgumentCompleter -Native -CommandName 'efd_contribuicoes' -ScriptBlock
             [CompletionResult]::new('--excluir-cst-49', '--excluir-cst-49', [CompletionResultType]::ParameterName, 'Excluir CST 49 do Rateio da Receita Bruta.')
             [CompletionResult]::new('-f', '-f', [CompletionResultType]::ParameterName, 'Listar arquivos SPED EFD encontrados no diretório atual.')
             [CompletionResult]::new('--find', '--find', [CompletionResultType]::ParameterName, 'Listar arquivos SPED EFD encontrados no diretório atual.')
-            [CompletionResult]::new('-k', '-k', [CompletionResultType]::ParameterName, 'Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.')
-            [CompletionResult]::new('--keys', '--keys', [CompletionResultType]::ParameterName, 'Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.')
+            [CompletionResult]::new('-k', '-k', [CompletionResultType]::ParameterName, 'Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.')
+            [CompletionResult]::new('--keys', '--keys', [CompletionResultType]::ParameterName, 'Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.')
             [CompletionResult]::new('-o', '-o', [CompletionResultType]::ParameterName, 'Retém apenas itens que geram crédito (50 <= CST <= 66).')
             [CompletionResult]::new('--operacoes-de-creditos', '--operacoes-de-creditos', [CompletionResultType]::ParameterName, 'Retém apenas itens que geram crédito (50 <= CST <= 66).')
             [CompletionResult]::new('-p', '-p', [CompletionResultType]::ParameterName, 'Gerar arquivo CSV.')

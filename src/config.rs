@@ -29,8 +29,11 @@ pub struct AppConfig {
     /// Ativa logs detalhados de depuração.
     pub debug: bool,
 
-    /// Modo `--keys`: imprime somente as chaves dos documentos fiscais.
+    /// Modo `--keys`: grava somente as chaves dos documentos fiscais.
     pub keys: bool,
+
+    /// Máximo de linhas por arquivo particionado (`--keys-lines`); `None` grava arquivo único `novo/chaves.txt`.
+    pub keys_lines: Option<usize>,
 
     /// Se true, limita o rateio aos CSTs 01 a 09.
     pub excluir_cst_49: bool,
@@ -83,6 +86,7 @@ impl Default for AppConfig {
             base_name: BASE_NAME.to_string(),
             debug: false,
             keys: false,
+            keys_lines: None,
             excluir_cst_49: false,
             excluir_saidas: false,
             memory_mode: ExcelMemoryMode::default(),
@@ -130,6 +134,7 @@ impl AppConfig {
             all_files: found_files,
             debug: args.debug,
             keys: args.keys,
+            keys_lines: args.keys_lines.map(|n| n as usize),
             excluir_saidas: args.excluir_saidas,
             excluir_cst_49: args.excluir_cst_49,
             memory_mode: args.memory_mode,
@@ -148,7 +153,7 @@ impl AppConfig {
         .normalizar_modo_keys())
     }
 
-    /// `--keys` imprime somente chaves em stdout: nenhum arquivo é gerado.
+    /// `--keys` grava somente os arquivos de chaves, sem tabelas.
     ///
     /// Desativa Excel e CSV (inclusive `--xlsx-mensal` e `--concat-csv`).
     pub fn normalizar_modo_keys(mut self) -> Self {

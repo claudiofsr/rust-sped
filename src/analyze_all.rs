@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    AppConfig, BUFFER_CAPACITY, DELIMITER_CHAR, DocsFiscais, EFDError, EFDResult, Informacoes,
-    ResultExt, TipoDeOperacao, analyze_one_file,
+    AppConfig, BUFFER_CAPACITY, DELIMITER_CHAR, DocsFiscais, EFDError, EFDResult, ExcelExtension,
+    Informacoes, ResultExt, TipoDeOperacao, analyze_one_file,
     structures::{analise_dos_creditos, consolidacao_cst},
     write_xlsx,
 };
@@ -357,7 +357,7 @@ pub(crate) fn write_csv(path_csv: &Path, data: &[DocsFiscais]) -> EFDResult<()> 
         .from_writer(buffer);
 
     // When writing records without Serde, the header record is written just like any other record.
-    let header_names = DocsFiscais::get_headers();
+    let header_names = DocsFiscais::header_record();
     csv_builder.write_record(&header_names)?;
 
     for docs_fiscais in data {

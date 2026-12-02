@@ -15,6 +15,8 @@ _efd_contribuicoes() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
+'-y+[Máximo de linhas (chaves) por arquivo de saída do modo \`--keys\`]:N:_default' \
+'--keys-lines=[Máximo de linhas (chaves) por arquivo de saída do modo \`--keys\`]:N:_default' \
 '-g+[Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)]:GENERATOR:(bash elvish fish powershell zsh)' \
 '--generate=[Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)]:GENERATOR:(bash elvish fish powershell zsh)' \
 '-m+[Seleciona o modo de consumo de memória para a geração da planilha Excel.]:MEMORY_MODE:((constant-memory\:"Constant memory profile that writes row data progressively to disk. Best for processing very large files under tight system memory constraints"
@@ -38,8 +40,8 @@ in-memory\:"Fully buffered in-memory structure processed in parallel via Rayon. 
 '--excluir-cst-49[Excluir CST 49 do Rateio da Receita Bruta.]' \
 '-f[Listar arquivos SPED EFD encontrados no diretório atual.]' \
 '--find[Listar arquivos SPED EFD encontrados no diretório atual.]' \
-'(-f --find -d --debug)-k[Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.]' \
-'(-f --find -d --debug)--keys[Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.]' \
+'(-f --find -d --debug)-k[Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.]' \
+'(-f --find -d --debug)--keys[Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.]' \
 '-o[Retém apenas itens que geram crédito (50 <= CST <= 66).]' \
 '--operacoes-de-creditos[Retém apenas itens que geram crédito (50 <= CST <= 66).]' \
 '-p[Gerar arquivo CSV.]' \

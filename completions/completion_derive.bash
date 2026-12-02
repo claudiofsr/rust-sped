@@ -23,12 +23,20 @@ _efd_contribuicoes() {
 
     case "${cmd}" in
         efd_contribuicoes)
-            opts="-c -d -e -t -f -k -g -m -o -p -n -r -s -j -h -V --clear_terminal --debug --excluir-saidas --excluir-cst-49 --find --keys --generate --memory-mode --operacoes-de-creditos --csv --no-excel --range --stream --xlsx-mensal --concat-csv --mem-factor --jobs --help --version"
+            opts="-c -d -e -t -f -k -y -g -m -o -p -n -r -s -j -h -V --clear_terminal --debug --excluir-saidas --excluir-cst-49 --find --keys --keys-lines --generate --memory-mode --operacoes-de-creditos --csv --no-excel --range --stream --xlsx-mensal --concat-csv --mem-factor --jobs --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --keys-lines)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -y)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --generate)
                     COMPREPLY=($(compgen -W "bash elvish fish powershell zsh" -- "${cur}"))
                     return 0

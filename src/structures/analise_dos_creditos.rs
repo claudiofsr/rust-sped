@@ -1,11 +1,8 @@
 use compact_str::CompactString;
-use csv::StringRecord;
 use rayon::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize, Serializer};
-use serde_aux::prelude::serde_introspect;
-use struct_iterable::Iterable;
 
 use std::{
     collections::HashMap,
@@ -221,9 +218,7 @@ impl Valores {
 }
 
 /// Análise dos Créditos
-#[derive(
-    Debug, Default, PartialEq, PartialOrd, Clone, Serialize, Deserialize, Tabled, Iterable,
-)]
+#[derive(Debug, Default, PartialEq, PartialOrd, Clone, Serialize, Deserialize, Tabled)]
 pub struct AnaliseDosCreditos {
     //#[serde(rename = "Arquivo da EFD Contribuições")] // skip
     //#[tabled(rename = "Arquivo da EFD Contribuições", skip)]
@@ -335,14 +330,6 @@ impl ExcelExtension for AnaliseDosCreditos {
             // Caso padrão (Naturezas de operação 01..18, ajustes, outros ou None)
             _ => RowStyle::Default,
         }
-    }
-}
-
-impl AnaliseDosCreditos {
-    pub fn get_headers() -> StringRecord {
-        // use serde_aux::prelude::serde_introspect;
-        let colunas_vec = serde_introspect::<AnaliseDosCreditos>();
-        StringRecord::from(colunas_vec)
     }
 }
 

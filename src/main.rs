@@ -1,5 +1,4 @@
 use chrono::{DateTime, Local};
-use clap::Parser;
 use claudiofsr_lib::my_print;
 use colored::*;
 use efd_contribuicoes::{
@@ -66,7 +65,7 @@ Ao final, estas informações são padronizadas em Excel e CSV e escritas em arq
 */
 
 fn main() -> ExitCode {
-    let args = Arguments::parse();
+    let args = Arguments::parse_args();
     setup_logger(args.debug);
 
     // ExitCode em vez de `process::exit`: o retorno normal permite que os
@@ -94,8 +93,8 @@ fn run(args: &Arguments) -> EFDResult<()> {
         debug!("Modo DEBUG ativado! Detalhes técnicos serão exibidos.");
     }
 
-    // `--keys`: somente as chaves em stdout, uma por linha. Sem tabelas, arquivos
-    // ou rodapé, para permitir `efd_contribuicoes -r 1 -k | sort | wc -l`.
+    // `--keys`: somente as chaves, em arquivos `chaves-<tipo>-parteNN.txt` por tipo de documento
+    // (barras de progresso em stderr; stdout recebe apenas o resumo). Sem tabelas, Excel ou CSV.
     if config.keys {
         let mut saida = std::io::BufWriter::new(std::io::stdout().lock());
         return executar_chaves(&config, &mut saida);

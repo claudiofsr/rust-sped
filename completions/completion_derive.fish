@@ -1,3 +1,4 @@
+complete -c efd_contribuicoes -s y -l keys-lines -d 'Máximo de linhas (chaves) por arquivo de saída do modo `--keys`' -r
 complete -c efd_contribuicoes -s g -l generate -d 'Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc)' -r -f -a "bash\t''
 elvish\t''
 fish\t''
@@ -14,7 +15,7 @@ complete -c efd_contribuicoes -s d -l debug -d 'Ativar mensagens de debug (ex: d
 complete -c efd_contribuicoes -s e -l excluir-saidas -d 'Exclui itens de operações de SAÍDA dos arquivos finais (Excel/CSV).'
 complete -c efd_contribuicoes -s t -l excluir-cst-49 -d 'Excluir CST 49 do Rateio da Receita Bruta.'
 complete -c efd_contribuicoes -s f -l find -d 'Listar arquivos SPED EFD encontrados no diretório atual.'
-complete -c efd_contribuicoes -s k -l keys -d 'Exibe apenas as chaves dos documentos fiscais (NFe, CTe, ...), uma por linha.'
+complete -c efd_contribuicoes -s k -l keys -d 'Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...), em arquivos por tipo.'
 complete -c efd_contribuicoes -s o -l operacoes-de-creditos -d 'Retém apenas itens que geram crédito (50 <= CST <= 66).'
 complete -c efd_contribuicoes -s p -l csv -d 'Gerar arquivo CSV.'
 complete -c efd_contribuicoes -s n -l no-excel -d 'Desativar a criação da planilha Excel (habilitada por padrão).'

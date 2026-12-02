@@ -1,9 +1,6 @@
 use compact_str::CompactString;
-use csv::StringRecord;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize, Serializer};
-use serde_aux::prelude::serde_introspect;
-use struct_iterable::Iterable;
 
 use std::{
     collections::HashMap,
@@ -122,9 +119,7 @@ impl AddAssign for Values {
 // ==============================================================================
 
 /// Consolidação CST
-#[derive(
-    Debug, Default, Clone, PartialEq, PartialOrd, Serialize, Deserialize, Tabled, Iterable,
-)]
+#[derive(Debug, Default, Clone, PartialEq, PartialOrd, Serialize, Deserialize, Tabled)]
 pub struct ConsolidacaoCST {
     //#[serde(rename = "Arquivo da EFD Contribuições")] // skip
     //#[tabled(rename = "Arquivo da EFD Contribuições", skip)]
@@ -180,14 +175,6 @@ impl ExcelExtension for ConsolidacaoCST {
 
             _ => RowStyle::Default,
         }
-    }
-}
-
-impl ConsolidacaoCST {
-    pub fn get_headers() -> StringRecord {
-        // use serde_aux::prelude::serde_introspect;
-        let colunas_vec = serde_introspect::<ConsolidacaoCST>();
-        StringRecord::from(colunas_vec)
     }
 }
 

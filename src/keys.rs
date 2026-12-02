@@ -1,25 +1,34 @@
-//! Modo `--keys` (`-k`): imprime SOMENTE as chaves dos documentos fiscais
-//! (NFe, CTe, ...), uma por linha, em stdout.
+//! Modo `--keys` (`-k`): extrai as chaves dos documentos fiscais.
+//!
+//! * Sem `--keys-lines` (`-y`): grava todas as chaves em `novo/chaves.txt`, sem particionamento.
+//! * Com `--keys-lines N` (`-y N`): segrega por tipo de documento (NFe, CTe, MDFe, NFCe, CTeOS
+//!   e OUTROS), cada arquivo com no máximo `N` linhas (`chaves-nfe-parte01.txt`, ...), com
+//!   padding dinâmico de zeros conforme o máximo de partições (`01`..`99`, `001`..`999`, ...).
 //!
 //! Garantias:
 //! * chaves de 44 dígitos numéricos (campos vazios/inválidos são ignorados);
 //! * únicas (uma chave aparece uma vez, não uma vez por item) e em ordem crescente;
+//! * o tipo vem do modelo da chave (posições 21 e 22): 55 NFe, 57 CTe, 58 MDFe,
+//!   65 NFCe, 67 CTeOS; qualquer outro modelo vai para `OUTROS`;
 //! * respeita `-e` (`--excluir-saidas`) e `-o` (`--operacoes-de-creditos`), com a
 //!   mesma regra de `should_keep_record` usada nos arquivos Excel/CSV;
-//! * nenhuma tabela, rodapé, barra de progresso ou arquivo é produzido;
+//! * as barras de progresso são desenhadas em stderr; em stdout vai somente o resumo;
 //! * funciona no modo padrão e no modo `--stream`: nos dois, cada arquivo EFD é
 //!   analisado e descartado, retendo apenas o conjunto de chaves. No `--stream`
-//!   o número de arquivos simultâneos respeita o orçamento de RAM.
+//!   o número de arquivos simultâneos respeita o orçamento de RAM;
+//! * arquivos de chaves de execuções anteriores (`chaves.txt` e `chaves-*-parteNN.txt`)
+//!   são removidos antes de gravar, para que nunca sobrem arquivos antigos misturados.
 
 use std::{
-    collections::BTreeSet,
-    io::{self, Write},
-    path::Path,
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
 };
 
-use indicatif::{MultiProgress, ProgressDrawTarget};
+use indicatif::MultiProgress;
 
 use crate::{
     AppConfig, DocsFiscais, EFDError, EFDResult, ResultExt, analyze_all::should_keep_record,
@@ -28,6 +37,65 @@ use crate::{
 
 /// Nº de dígitos da chave de acesso de um documento fiscal eletrônico.
 pub const TAMANHO_CHAVE: usize = 44;
+
+/// Posições (base 0) do modelo do documento dentro da chave: 21º e 22º dígitos.
+const INICIO_MODELO: usize = 20;
+const FIM_MODELO: usize = 22;
+
+/// Nome do arquivo único quando `--keys` é usado sem `--keys-lines` (`-y`).
+pub const ARQUIVO_CHAVES_UNICO: &str = "chaves.txt";
+
+/// Partes do nome dos arquivos de saída: `chaves-<tipo>-parte<NN>.txt`.
+const PREFIXO_ARQUIVO: &str = "chaves-";
+const SEPARADOR_PARTE: &str = "-parte";
+const EXTENSAO_ARQUIVO: &str = ".txt";
+
+/// Tipo de documento fiscal eletrônico, identificado pelo modelo da chave de acesso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TipoChave {
+    Nfe,
+    Cte,
+    Mdfe,
+    Nfce,
+    CteOs,
+    Outros,
+}
+
+/// Fonte única dos tipos: (tipo, modelo, sigla). A ordem segue a do enum (`tipo as usize`).
+const TABELA: [(TipoChave, &str, &str); 6] = [
+    (TipoChave::Nfe, "55", "NFe"),
+    (TipoChave::Cte, "57", "CTe"),
+    (TipoChave::Mdfe, "58", "MDFe"),
+    (TipoChave::Nfce, "65", "NFCe"),
+    (TipoChave::CteOs, "67", "CTeOS"),
+    (TipoChave::Outros, "", "OUTROS"),
+];
+
+impl TipoChave {
+    /// Modelo do documento (dois dígitos); vazio para `Outros`.
+    pub const fn modelo(self) -> &'static str {
+        TABELA[self as usize].1
+    }
+
+    /// Sigla do documento (`NFe`, `CTe`, ...).
+    pub const fn sigla(self) -> &'static str {
+        TABELA[self as usize].2
+    }
+
+    /// Identifica o tipo pelo modelo (posições 21 e 22) de uma chave de 44 dígitos.
+    ///
+    /// Chaves que não tenham exatamente 44 dígitos ou cujo modelo seja desconhecido são `Outros`.
+    pub fn from_chave(chave: &str) -> Self {
+        if chave.len() != TAMANHO_CHAVE || !chave.bytes().all(|b| b.is_ascii_digit()) {
+            return Self::Outros;
+        }
+        let modelo = &chave[INICIO_MODELO..FIM_MODELO];
+        TABELA
+            .iter()
+            .find(|(_, m, _)| !m.is_empty() && *m == modelo)
+            .map_or(Self::Outros, |&(tipo, _, _)| tipo)
+    }
+}
 
 /// Normaliza o campo "Chave do Documento" para os 44 dígitos crus.
 ///
@@ -62,6 +130,200 @@ pub fn extrair_chaves(docs: &[DocsFiscais], config: &AppConfig) -> BTreeSet<Stri
         .collect()
 }
 
+/// Separa as chaves por tipo de documento, mantendo a ordem crescente em cada grupo.
+pub fn agrupar_por_tipo(chaves: &BTreeSet<String>) -> BTreeMap<TipoChave, Vec<&str>> {
+    let mut grupos: BTreeMap<TipoChave, Vec<&str>> = BTreeMap::new();
+    for chave in chaves {
+        grupos
+            .entry(TipoChave::from_chave(chave))
+            .or_default()
+            .push(chave);
+    }
+    grupos
+}
+
+/// Nome de uma parte (`indice` a partir de 1): `chaves-nfe-parte01.txt`.
+///
+/// O índice tem ao menos dois dígitos e, com 100 partes ou mais, a largura de `total`,
+/// para que a ordem alfabética dos arquivos seja a ordem das partes.
+pub fn nome_da_parte(tipo: TipoChave, indice: usize, total: usize) -> String {
+    let largura = (total.max(1).ilog10() as usize + 1).max(2);
+    format!(
+        "{PREFIXO_ARQUIVO}{}{SEPARADOR_PARTE}{indice:0largura$}{EXTENSAO_ARQUIVO}",
+        tipo.sigla().to_ascii_lowercase()
+    )
+}
+
+/// Indica se `nome` é um arquivo de parte gerado por este modo (`chaves-<tipo>-parte<NN>.txt`).
+fn eh_arquivo_de_parte(nome: &str) -> bool {
+    let Some(resto) = nome
+        .strip_prefix(PREFIXO_ARQUIVO)
+        .and_then(|r| r.strip_suffix(EXTENSAO_ARQUIVO))
+    else {
+        return false;
+    };
+    let Some((tipo, numero)) = resto.rsplit_once(SEPARADOR_PARTE) else {
+        return false;
+    };
+
+    TABELA
+        .iter()
+        .any(|(_, _, sigla)| sigla.eq_ignore_ascii_case(tipo))
+        && !numero.is_empty()
+        && numero.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Uma parte gravada em disco.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParteGravada {
+    pub caminho: PathBuf,
+    pub linhas: usize,
+}
+
+/// Resumo dos arquivos gravados para um tipo de documento.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumoDoTipo {
+    pub tipo: TipoChave,
+    pub total: usize,
+    pub partes: Vec<ParteGravada>,
+}
+
+/// Remove arquivos de chaves de execuções anteriores (`chaves.txt` e `chaves-*-parteNN.txt`).
+fn remover_arquivos_antigos(diretorio: &Path) -> EFDResult<()> {
+    for entrada in fs::read_dir(diretorio).loc()? {
+        let caminho = entrada.loc()?.path();
+        let antigo = caminho
+            .file_name()
+            .and_then(|nome| nome.to_str())
+            .is_some_and(|nome| nome == ARQUIVO_CHAVES_UNICO || eh_arquivo_de_parte(nome));
+
+        if antigo && caminho.is_file() {
+            fs::remove_file(&caminho).loc()?;
+        }
+    }
+    Ok(())
+}
+
+/// Cria o diretório de saída e remove arquivos de chaves de execuções anteriores.
+fn preparar_diretorio_de_chaves(diretorio: &Path) -> EFDResult<()> {
+    fs::create_dir_all(diretorio)
+        .map_loc(|e| EFDError::DirectoryCreationFailed(diretorio.display().to_string(), e))?;
+    remover_arquivos_antigos(diretorio)
+}
+
+/// Grava uma sequência de chaves em `caminho`, uma chave por linha.
+fn gravar_arquivo_de_chaves<S: AsRef<str>>(
+    caminho: &Path,
+    chaves: impl IntoIterator<Item = S>,
+) -> EFDResult<()> {
+    let mut arquivo = BufWriter::new(File::create(caminho).loc()?);
+    for chave in chaves {
+        writeln!(arquivo, "{}", chave.as_ref()).loc()?;
+    }
+    arquivo.flush().loc()
+}
+
+/// Grava todas as chaves únicas e ordenadas em `diretorio/chaves.txt`, sem particionamento.
+pub fn gravar_chaves_completo(
+    chaves: &BTreeSet<String>,
+    diretorio: &Path,
+) -> EFDResult<Option<ParteGravada>> {
+    preparar_diretorio_de_chaves(diretorio)?;
+
+    if chaves.is_empty() {
+        return Ok(None);
+    }
+
+    let caminho = diretorio.join(ARQUIVO_CHAVES_UNICO);
+    gravar_arquivo_de_chaves(&caminho, chaves)?;
+    Ok(Some(ParteGravada {
+        caminho,
+        linhas: chaves.len(),
+    }))
+}
+
+/// Grava as chaves em `diretorio`, um conjunto de arquivos por tipo de documento,
+/// com no máximo `linhas_por_parte` linhas cada (valor 0 é tratado como 1).
+pub fn gravar_chaves_particionadas(
+    chaves: &BTreeSet<String>,
+    diretorio: &Path,
+    linhas_por_parte: usize,
+) -> EFDResult<Vec<ResumoDoTipo>> {
+    let linhas_por_parte = linhas_por_parte.max(1);
+    preparar_diretorio_de_chaves(diretorio)?;
+
+    agrupar_por_tipo(chaves)
+        .into_iter()
+        .map(|(tipo, lista)| {
+            let total_de_partes = lista.len().div_ceil(linhas_por_parte);
+
+            let partes = lista
+                .chunks(linhas_por_parte)
+                .enumerate()
+                .map(|(i, bloco)| {
+                    let caminho = diretorio.join(nome_da_parte(tipo, i + 1, total_de_partes));
+                    gravar_arquivo_de_chaves(&caminho, bloco)?;
+                    Ok(ParteGravada {
+                        caminho,
+                        linhas: bloco.len(),
+                    })
+                })
+                .collect::<EFDResult<Vec<_>>>()?;
+
+            Ok(ResumoDoTipo {
+                tipo,
+                total: lista.len(),
+                partes,
+            })
+        })
+        .collect()
+}
+
+/// Escreve o resumo da gravação: chaves e arquivos por tipo de documento.
+pub fn escrever_resumo(
+    resumos: &[ResumoDoTipo],
+    linhas_por_parte: usize,
+    write: &mut dyn Write,
+) -> EFDResult<()> {
+    if resumos.is_empty() {
+        writeln!(write, "Nenhuma chave de documento fiscal foi encontrada.")?;
+        write.flush()?;
+        return Ok(());
+    }
+
+    let total: usize = resumos.iter().map(|r| r.total).sum();
+    writeln!(
+        write,
+        "Chaves únicas: {total} (máximo de {linhas_por_parte} linhas por arquivo)\n"
+    )?;
+
+    for resumo in resumos {
+        let modelo = match resumo.tipo.modelo() {
+            "" => "-",
+            modelo => modelo,
+        };
+        writeln!(
+            write,
+            "  • {:<6} (modelo {modelo}): {} chave(s) -> {} arquivo(s)",
+            resumo.tipo.sigla(),
+            resumo.total,
+            resumo.partes.len()
+        )?;
+        for parte in &resumo.partes {
+            writeln!(
+                write,
+                "      {} ({} linhas)",
+                parte.caminho.display(),
+                parte.linhas
+            )?;
+        }
+    }
+
+    writeln!(write)?;
+    write.flush()?;
+    Ok(())
+}
+
 /// Analisa um arquivo EFD e devolve apenas as suas chaves (o restante é descartado).
 fn chaves_do_arquivo(
     config: &AppConfig,
@@ -90,12 +352,13 @@ fn workers_padrao(config: &AppConfig) -> usize {
 }
 
 /// Analisa todos os arquivos com `workers` threads e une as chaves de todos eles.
+///
+/// Uma barra de progresso por arquivo é desenhada em stderr (stdout fica livre para o resumo).
 pub fn coletar_chaves(config: &AppConfig, workers: usize) -> EFDResult<BTreeSet<String>> {
     let files = &config.all_files;
     let total = files.len();
 
-    // Barras ocultas: stdout deve conter somente chaves.
-    let multi = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
+    let multi = MultiProgress::new();
 
     let proximo = AtomicUsize::new(0);
     let abortar = AtomicBool::new(false);
@@ -137,407 +400,146 @@ pub fn coletar_chaves(config: &AppConfig, workers: usize) -> EFDResult<BTreeSet<
     })
 }
 
-/// Escreve uma chave por linha. `BrokenPipe` (ex.: `... | head`) não é erro.
-pub fn escrever_chaves(chaves: &BTreeSet<String>, write: &mut dyn Write) -> EFDResult<()> {
-    let resultado = chaves
-        .iter()
-        .try_for_each(|chave| writeln!(write, "{chave}"))
-        .and_then(|()| write.flush());
-
-    match resultado {
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        outro => outro.loc(),
-    }
-}
-
-/// Ponto de entrada do modo `--keys` (padrão ou `--stream`).
-pub fn executar_chaves(config: &AppConfig, write: &mut dyn Write) -> EFDResult<()> {
+/// Chaves únicas de todos os arquivos de `config` (modo padrão ou `--stream`); nada é gravado.
+pub fn obter_chaves(config: &AppConfig) -> EFDResult<BTreeSet<String>> {
     let workers = if config.stream {
         planejar_workers(config, &config.all_files)
     } else {
         workers_padrao(config)
     };
 
-    let chaves = coletar_chaves(config, workers)?;
-    escrever_chaves(&chaves, write)
+    coletar_chaves(config, workers)
 }
 
-//----------------------------------------------------------------------------//
-//                                   Tests                                    //
-//----------------------------------------------------------------------------//
+/// Escreve o resumo quando `--keys` gera o arquivo único `chaves.txt`.
+pub fn escrever_resumo_unico(
+    arquivo: Option<&ParteGravada>,
+    write: &mut dyn Write,
+) -> EFDResult<()> {
+    let Some(parte) = arquivo else {
+        writeln!(write, "Nenhuma chave de documento fiscal foi encontrada.")?;
+        write.flush()?;
+        return Ok(());
+    };
+
+    writeln!(write, "Chaves únicas: {} (arquivo único)\n", parte.linhas)?;
+    writeln!(
+        write,
+        "  • {} ({} linhas)\n",
+        parte.caminho.display(),
+        parte.linhas
+    )?;
+    write.flush()?;
+    Ok(())
+}
+
+/// Ponto de entrada do modo `--keys`: coleta as chaves, grava em `config.output_dir`
+/// (`chaves.txt` único se `--keys-lines` não for informado, ou particionado por tipo)
+/// e escreve o resumo em `write`.
+pub fn executar_chaves(config: &AppConfig, write: &mut dyn Write) -> EFDResult<()> {
+    let chaves = obter_chaves(config)?;
+
+    match config.keys_lines {
+        Some(linhas_por_parte) => {
+            let resumos =
+                gravar_chaves_particionadas(&chaves, &config.output_dir, linhas_por_parte)?;
+            escrever_resumo(&resumos, linhas_por_parte, write)
+        }
+        None => {
+            let arquivo = gravar_chaves_completo(&chaves, &config.output_dir)?;
+            escrever_resumo_unico(arquivo.as_ref(), write)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_keys_modo_unico_e_padding {
+    use super::*;
+
+    fn chave_ficticia(modelo: &str, numero: usize) -> String {
+        format!("35240100000000000191{modelo}001{numero:09}1000000010")
+    }
+
+    #[test]
+    fn padding_dinamico_de_zeros_nas_particoes() {
+        assert_eq!(
+            nome_da_parte(TipoChave::Nfe, 1, 1),
+            "chaves-nfe-parte01.txt"
+        );
+        assert_eq!(
+            nome_da_parte(TipoChave::Nfe, 7, 99),
+            "chaves-nfe-parte07.txt"
+        );
+        assert_eq!(
+            nome_da_parte(TipoChave::Nfe, 7, 100),
+            "chaves-nfe-parte007.txt"
+        );
+        assert_eq!(
+            nome_da_parte(TipoChave::Nfe, 42, 999),
+            "chaves-nfe-parte042.txt"
+        );
+        assert_eq!(
+            nome_da_parte(TipoChave::Cte, 12, 1000),
+            "chaves-cte-parte0012.txt"
+        );
+    }
+
+    #[test]
+    fn gravar_chaves_completo_grava_unico_ordenado_e_limpa_partes_antigas() -> EFDResult<()> {
+        let dir = std::env::temp_dir().join(format!("efd_keys_unico_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let chaves: BTreeSet<String> = [
+            chave_ficticia("57", 2),
+            chave_ficticia("55", 1),
+            chave_ficticia("55", 3),
+        ]
+        .into_iter()
+        .collect();
+
+        // 1. Primeiro particionado
+        let resumos = gravar_chaves_particionadas(&chaves, &dir, 1)?;
+        assert_eq!(resumos.len(), 2);
+        assert!(dir.join("chaves-nfe-parte01.txt").is_file());
+        assert!(dir.join("chaves-nfe-parte02.txt").is_file());
+        assert!(dir.join("chaves-cte-parte01.txt").is_file());
+
+        // 2. Depois completo (sem -y): cria chaves.txt e remove partes antigas
+        let parte = gravar_chaves_completo(&chaves, &dir)?.expect("deve gravar chaves.txt");
+        assert_eq!(parte.caminho, dir.join("chaves.txt"));
+        assert_eq!(parte.linhas, 3);
+        assert!(!dir.join("chaves-nfe-parte01.txt").exists());
+        assert!(!dir.join("chaves-cte-parte01.txt").exists());
+
+        let conteudo = fs::read_to_string(&parte.caminho)?;
+        let linhas: Vec<&str> = conteudo.lines().collect();
+        assert_eq!(
+            linhas,
+            vec![
+                chave_ficticia("55", 1),
+                chave_ficticia("55", 3),
+                chave_ficticia("57", 2),
+            ]
+        );
+
+        // 3. Volta para particionado: remove chaves.txt antigo
+        let _ = gravar_chaves_particionadas(&chaves, &dir, 2)?;
+        assert!(!dir.join("chaves.txt").exists());
+        assert!(dir.join("chaves-nfe-parte01.txt").is_file());
+
+        // 4. Conjunto vazio remove arquivos antigos e não grava arquivo vazio
+        let vazio = BTreeSet::new();
+        assert!(gravar_chaves_completo(&vazio, &dir)?.is_none());
+        assert!(!dir.join("chaves.txt").exists());
+        assert!(!dir.join("chaves-nfe-parte01.txt").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
 
 /// Run tests with:
-/// cargo test -- --show-output tests_keys
+/// cargo test -- --show-output keys_tests
 #[cfg(test)]
-mod tests_keys {
-    use super::*;
-    use crate::{NaturezaBaseCalculo, TipoDeOperacao};
-    use std::{path::PathBuf, sync::Arc};
-
-    const K1: &str = "35200112345678000190550010000012341000012345";
-    const K2: &str = "35200112345678000190550010000012341000012346";
-    const K3: &str = "41240398765432000155570010000045671000045679";
-
-    /// Chave presente em `examples/efd_data_random` (vide `test_executar_programa`):
-    /// "74-3014-23.125.825/8364-49-12-016-867.204.387-416.648.086-8".
-    const CHAVE_DO_EXEMPLO: &str = "74301423125825836449120168672043874166480868";
-
-    const EXEMPLO: &str = "examples/efd_data_random";
-
-    fn doc(
-        chave: &str,
-        tipo: Option<TipoDeOperacao>,
-        natureza: Option<NaturezaBaseCalculo>,
-    ) -> DocsFiscais {
-        DocsFiscais {
-            chave_doc: Arc::from(chave),
-            tipo_de_operacao: tipo,
-            natureza_bc: natureza,
-            ..Default::default()
-        }
-    }
-
-    fn linhas(saida: &[u8]) -> Vec<String> {
-        String::from_utf8(saida.to_vec())
-            .unwrap()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    fn chaves_do_exemplo(config: AppConfig) -> EFDResult<Vec<String>> {
-        let mut saida: Vec<u8> = Vec::new();
-        executar_chaves(&config, &mut saida)?;
-        Ok(linhas(&saida))
-    }
-
-    fn config_exemplo(copias: usize) -> AppConfig {
-        AppConfig {
-            all_files: vec![PathBuf::from(EXEMPLO); copias],
-            output_dir: std::env::temp_dir()
-                .join(format!("efd_keys_nao_criar_{}", std::process::id())),
-            jobs: Some(2),
-            ..Default::default()
-        }
-    }
-
-    // ------------------------------------------------------------------ //
-    // normalizar_chave
-    // ------------------------------------------------------------------ //
-
-    #[test]
-    fn normalizar_aceita_chave_crua_de_44_digitos() {
-        assert_eq!(normalizar_chave(K1).as_deref(), Some(K1));
-        assert_eq!(normalizar_chave(&format!("  {K1}\t")).as_deref(), Some(K1));
-    }
-
-    #[test]
-    fn normalizar_aceita_chave_formatada_pelo_programa() {
-        // O builder chama `DocsFiscais::format`: a chave chega com `-`, `.` e `/`.
-        let mut d = doc(K1, None, None);
-        d.format();
-        assert_ne!(
-            d.chave_doc.as_ref(),
-            K1,
-            "format() deveria ter inserido separadores"
-        );
-        assert_eq!(normalizar_chave(&d.chave_doc).as_deref(), Some(K1));
-    }
-
-    #[test]
-    fn normalizar_ignora_campos_vazios_ou_invalidos() {
-        let ruins: Vec<String> = vec![
-            String::new(),
-            "   ".into(),
-            "-./".into(),
-            K1[..43].into(),                        // 43 dígitos
-            format!("{K1}0"),                       // 45 dígitos
-            format!("{}X", &K1[..43]),              // letra
-            format!("{} {}", &K1[..22], &K1[22..]), // espaço interno
-            format!("{}_{}", &K1[..22], &K1[22..]), // outro separador
-            format!("{}X{}", &K1[..22], &K1[22..]), // 44 dígitos + letra no meio
-            format!("X{K1}"),                       // 44 dígitos + letra no início
-            format!("{K1}x"),                       // 44 dígitos + letra no fim
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQR".into(),
-            "٣".repeat(44), // dígitos não ASCII
-        ];
-        for ruim in &ruins {
-            assert_eq!(normalizar_chave(ruim), None, "campo: {ruim:?}");
-        }
-    }
-
-    // ------------------------------------------------------------------ //
-    // extrair_chaves
-    // ------------------------------------------------------------------ //
-
-    #[test]
-    fn chaves_sao_unicas_ordenadas_e_ignoram_invalidas() {
-        use TipoDeOperacao::Entrada;
-
-        // K3, K1 e K2 fora de ordem; K1 repetida em 3 itens do mesmo documento.
-        let docs = vec![
-            doc(K3, Some(Entrada), None),
-            doc(K1, Some(Entrada), None),
-            doc(K1, Some(Entrada), None),
-            doc("", Some(Entrada), None),
-            doc(K2, Some(Entrada), None),
-            doc("123", Some(Entrada), None),
-            doc(K1, Some(Entrada), None),
-        ];
-
-        let chaves: Vec<String> = extrair_chaves(&docs, &AppConfig::default())
-            .into_iter()
-            .collect();
-
-        assert_eq!(chaves, vec![K1, K2, K3]);
-        assert!(chaves.is_sorted());
-    }
-
-    #[test]
-    fn chave_formatada_e_crua_do_mesmo_documento_contam_uma_vez() {
-        let mut formatada = doc(K1, None, None);
-        formatada.format();
-        let docs = vec![doc(K1, None, None), formatada];
-
-        let chaves = extrair_chaves(&docs, &AppConfig::default());
-        assert_eq!(chaves.len(), 1);
-    }
-
-    #[test]
-    fn excluir_saidas_filtra_as_chaves() {
-        use TipoDeOperacao::{Entrada, Saida};
-
-        let docs = vec![
-            doc(K1, Some(Entrada), None),
-            doc(K2, Some(Saida), None),
-            doc(K3, Some(Saida), None),
-        ];
-
-        let sem_filtro = extrair_chaves(&docs, &AppConfig::default());
-        assert_eq!(sem_filtro.len(), 3);
-
-        let config = AppConfig {
-            excluir_saidas: true,
-            ..Default::default()
-        };
-        let chaves: Vec<String> = extrair_chaves(&docs, &config).into_iter().collect();
-        assert_eq!(chaves, vec![K1]);
-    }
-
-    #[test]
-    fn operacoes_de_creditos_filtra_as_chaves() {
-        use NaturezaBaseCalculo::AquisicaoBensRevenda;
-        use TipoDeOperacao::{Entrada, Saida};
-
-        let docs = vec![
-            doc(K1, Some(Entrada), Some(AquisicaoBensRevenda)), // gera crédito
-            doc(K2, Some(Entrada), None),                       // sem natureza
-            doc(K3, Some(Saida), None),                         // sem natureza
-        ];
-
-        let config = AppConfig {
-            operacoes_de_creditos: true,
-            ..Default::default()
-        };
-        let chaves: Vec<String> = extrair_chaves(&docs, &config).into_iter().collect();
-        assert_eq!(chaves, vec![K1]);
-    }
-
-    #[test]
-    fn filtros_combinados_e_independentes_do_tipo() {
-        use NaturezaBaseCalculo::AquisicaoBensRevenda;
-        use TipoDeOperacao::{Entrada, Saida};
-
-        let docs = vec![
-            doc(K1, Some(Entrada), Some(AquisicaoBensRevenda)),
-            doc(K2, Some(Saida), Some(AquisicaoBensRevenda)), // saída: removida por -e
-            doc(K3, Some(Entrada), None),                     // sem natureza: removida por -o
-        ];
-
-        let config = AppConfig {
-            excluir_saidas: true,
-            operacoes_de_creditos: true,
-            ..Default::default()
-        };
-        let chaves: Vec<String> = extrair_chaves(&docs, &config).into_iter().collect();
-        assert_eq!(chaves, vec![K1]);
-    }
-
-    // ------------------------------------------------------------------ //
-    // escrever_chaves
-    // ------------------------------------------------------------------ //
-
-    #[test]
-    fn saida_tem_exatamente_uma_chave_por_linha() {
-        let chaves: BTreeSet<String> = [K2, K1, K3].map(String::from).into();
-        let mut saida: Vec<u8> = Vec::new();
-
-        escrever_chaves(&chaves, &mut saida).unwrap();
-
-        assert_eq!(
-            String::from_utf8(saida).unwrap(),
-            format!("{K1}\n{K2}\n{K3}\n")
-        );
-    }
-
-    #[test]
-    fn sem_chaves_nada_e_escrito() {
-        let mut saida: Vec<u8> = Vec::new();
-        escrever_chaves(&BTreeSet::new(), &mut saida).unwrap();
-        assert!(saida.is_empty());
-    }
-
-    struct EscritorQuebrado(io::ErrorKind);
-
-    impl Write for EscritorQuebrado {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(self.0.into())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn broken_pipe_nao_e_erro_mas_outros_erros_de_io_sao() {
-        let chaves: BTreeSet<String> = [K1].map(String::from).into();
-
-        let mut pipe = EscritorQuebrado(io::ErrorKind::BrokenPipe);
-        assert!(escrever_chaves(&chaves, &mut pipe).is_ok());
-
-        let mut outro = EscritorQuebrado(io::ErrorKind::PermissionDenied);
-        assert!(escrever_chaves(&chaves, &mut outro).is_err());
-    }
-
-    // ------------------------------------------------------------------ //
-    // Ponto de entrada (modo padrão e --stream) sobre o arquivo de exemplo
-    // ------------------------------------------------------------------ //
-
-    fn valida_formato(chaves: &[String]) {
-        assert!(
-            !chaves.is_empty(),
-            "o arquivo de exemplo deveria ter chaves"
-        );
-        for chave in chaves {
-            assert_eq!(chave.len(), TAMANHO_CHAVE, "chave: {chave:?}");
-            assert!(
-                chave.bytes().all(|b| b.is_ascii_digit()),
-                "chave: {chave:?}"
-            );
-        }
-        assert!(
-            chaves.windows(2).all(|par| par[0] < par[1]),
-            "chaves devem ser únicas e estritamente crescentes"
-        );
-    }
-
-    #[test]
-    fn executar_chaves_modo_padrao() -> EFDResult<()> {
-        let config = config_exemplo(1);
-        let chaves = chaves_do_exemplo(config_exemplo(1))?;
-
-        valida_formato(&chaves);
-        assert!(chaves.iter().any(|c| c == CHAVE_DO_EXEMPLO));
-        assert!(
-            !config.output_dir.exists(),
-            "--keys não deve criar diretórios nem arquivos"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn executar_chaves_stream_e_identico_ao_modo_padrao() -> EFDResult<()> {
-        let padrao = chaves_do_exemplo(config_exemplo(1))?;
-
-        let config_stream = AppConfig {
-            stream: true,
-            jobs: Some(1),
-            ..config_exemplo(1)
-        };
-        let stream = chaves_do_exemplo(config_stream)?;
-
-        valida_formato(&stream);
-        assert_eq!(padrao, stream);
-        Ok(())
-    }
-
-    #[test]
-    fn arquivos_repetidos_nao_duplicam_chaves() -> EFDResult<()> {
-        let uma = chaves_do_exemplo(config_exemplo(1))?;
-        let tres = chaves_do_exemplo(config_exemplo(3))?;
-        let tres_stream = chaves_do_exemplo(AppConfig {
-            stream: true,
-            ..config_exemplo(3)
-        })?;
-
-        assert_eq!(uma, tres);
-        assert_eq!(uma, tres_stream);
-        Ok(())
-    }
-
-    #[test]
-    fn filtros_so_removem_chaves_e_valem_nos_dois_modos() -> EFDResult<()> {
-        let todas = chaves_do_exemplo(config_exemplo(1))?;
-
-        for stream in [false, true] {
-            for (excluir_saidas, operacoes_de_creditos) in
-                [(true, false), (false, true), (true, true)]
-            {
-                let config = AppConfig {
-                    stream,
-                    excluir_saidas,
-                    operacoes_de_creditos,
-                    ..config_exemplo(1)
-                };
-                let filtradas = chaves_do_exemplo(config)?;
-
-                assert!(filtradas.len() <= todas.len());
-                assert!(
-                    filtradas.iter().all(|c| todas.binary_search(c).is_ok()),
-                    "filtrar não pode criar chaves novas (stream={stream}, -e={excluir_saidas}, -o={operacoes_de_creditos})"
-                );
-                assert!(filtradas.is_sorted());
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn todos_os_arquivos_sao_analisados_em_ambos_os_modos() {
-        // Um arquivo ruim DEPOIS de um bom: se algum arquivo fosse pulado
-        // (lista truncada, índice perdido), a execução terminaria sem erro.
-        for stream in [false, true] {
-            for jobs in [1, 2, 4] {
-                let config = AppConfig {
-                    all_files: vec![
-                        PathBuf::from(EXEMPLO),
-                        PathBuf::from(EXEMPLO),
-                        PathBuf::from("nao/existe/PISCOFINS_0_0.txt"),
-                    ],
-                    stream,
-                    jobs: Some(jobs),
-                    ..Default::default()
-                };
-                let mut saida: Vec<u8> = Vec::new();
-
-                assert!(
-                    executar_chaves(&config, &mut saida).is_err(),
-                    "stream={stream}, jobs={jobs}"
-                );
-                assert!(saida.is_empty(), "em caso de erro nada deve ser impresso");
-            }
-        }
-    }
-
-    #[test]
-    fn arquivo_inexistente_e_erro_e_nada_e_escrito() {
-        let config = AppConfig {
-            all_files: vec![PathBuf::from("nao/existe/PISCOFINS_0_0.txt")],
-            ..Default::default()
-        };
-        let mut saida: Vec<u8> = Vec::new();
-
-        assert!(executar_chaves(&config, &mut saida).is_err());
-        assert!(saida.is_empty());
-    }
-}
+#[path = "tests/keys_tests.rs"]
+mod keys_tests;
