@@ -30,7 +30,7 @@ pub struct Registro0000 {
     pub dt_ini: NaiveDate,                  // 6
     pub dt_fin: NaiveDate,                  // 7
     pub nome: Option<Arc<str>>,             // 8
-    pub cnpj: Option<Arc<str>>,             // 9
+    pub cnpj: Arc<str>,                     // 9
     pub uf: Option<Arc<str>>,               // 10
     pub cod_mun: Option<Arc<str>>,          // 11
     pub suframa: Option<Arc<str>>,          // 12
@@ -41,21 +41,17 @@ pub struct Registro0000 {
 impl_reg_methods!(Registro0000);
 
 impl Registro0000 {
-    /// Retorna o CNPJ completo (já validado e limpo durante o parse).
+    /// Retorna o CNPJ completo, obrigatório, validado e normalizado no parse.
     #[inline]
     pub fn get_cnpj(&self) -> Arc<str> {
-        self.cnpj.clone().unwrap_or_default()
+        self.cnpj.clone()
     }
 
     /// Extrai o CNPJ Base (8 primeiros caracteres).
-    /// Como o CNPJ foi validado no parse, o slice [..8] é seguro.
+    /// `ToCNPJ::to_cnpj` garante 14 caracteres ASCII alfanuméricos.
     #[inline]
     pub fn get_cnpj_base(&self) -> Arc<str> {
-        self.cnpj
-            .as_deref()
-            .and_then(|s| s.get(..8))
-            .map(Arc::from)
-            .unwrap_or_default()
+        self.cnpj.get(..8).map(Arc::from).unwrap_or_default()
     }
 
     /// Retorna o nome da empresa, ou uma string vazia/padrão se for None.
@@ -108,13 +104,6 @@ impl SpedParser for Registro0000 {
                 .to_optional_integer(file_path, line_number, field_name)
         };
 
-        // --- Closure auxiliar para CNPJ (Limpeza + Validação + Erro específico) ---
-        let get_full_cnpj = |idx: usize, field_name: &str| {
-            fields
-                .get(idx)
-                .to_optional_cnpj(file_path, line_number, REGISTRO, field_name)
-        };
-
         let cod_ver = get_integer(2, "COD_VER")?; // O '?' propagará o erro se houver
         let tipo_escrit = get_integer(3, "TIPO_ESCRIT")?;
         let ind_sit_esp = get_integer(4, "IND_SIT_ESP")?;
@@ -128,7 +117,9 @@ impl SpedParser for Registro0000 {
         let nome = fields.get(8).to_upper_arc(); // Normaliza nome para Uppercase
 
         // Aplicando a trait ToCNPJ no campo de índice 9
-        let cnpj = get_full_cnpj(9, "CNPJ")?;
+        let cnpj = fields
+            .get(9)
+            .to_cnpj(file_path, line_number, REGISTRO, "CNPJ")?;
 
         let uf = fields.get(10).to_upper_arc(); // UF sempre Uppercase
         let cod_mun = fields.get(11).to_arc();
@@ -155,5 +146,69 @@ impl SpedParser for Registro0000 {
             ind_nat_pj,
             ind_ativ,
         })
+    }
+}
+
+#[cfg(test)]
+mod registro_0000_tests {
+    use super::{EFDError, EXPECTED_FIELDS, Registro0000, SpedParser};
+    use std::path::Path;
+
+    fn fields_with_cnpj(cnpj: &str) -> [&str; EXPECTED_FIELDS] {
+        [
+            "",
+            "0000",
+            "003",
+            "1",
+            "",
+            "",
+            "01012018",
+            "31012018",
+            "EMPRESA TESTE",
+            cnpj,
+            "SP",
+            "3550308",
+            "",
+            "00",
+            "0",
+            "",
+        ]
+    }
+
+    #[test]
+    fn rejeita_cnpj_ausente_no_registro_0000() {
+        let fields = fields_with_cnpj("");
+        let error = Registro0000::parse_reg(Path::new("teste_0000.txt"), 7, &fields)
+            .expect_err("CNPJ ausente não pode ser aceito no Registro 0000");
+
+        assert!(matches!(
+            error.flatten(),
+            EFDError::KeyNotFound(campo) if campo == "CNPJ"
+        ));
+    }
+
+    #[test]
+    fn rejeita_cnpj_com_formato_invalido_no_registro_0000() {
+        let fields = fields_with_cnpj("CNPJ-INVALIDO");
+        let error = Registro0000::parse_reg(Path::new("teste_0000.txt"), 8, &fields)
+            .expect_err("CNPJ fora do padrão de 14 caracteres deve ser rejeitado");
+
+        assert!(matches!(
+            error.flatten(),
+            EFDError::InvalidCNPJ { campo_nome, .. } if campo_nome == "CNPJ"
+        ));
+    }
+
+    #[test]
+    fn preserva_cnpj_obrigatorio_no_registro_0000() {
+        // Valor fictício: o teste verifica formato e preservação, não existência cadastral.
+        let cnpj = "00000000000000";
+        let fields = fields_with_cnpj(cnpj);
+        let registro = Registro0000::parse_reg(Path::new("teste_0000.txt"), 9, &fields)
+            .expect("CNPJ com 14 caracteres alfanuméricos deve ser aceito");
+
+        assert_eq!(registro.cnpj.as_ref(), cnpj);
+        assert_eq!(registro.get_cnpj().as_ref(), cnpj);
+        assert_eq!(registro.get_cnpj_base().as_ref(), "00000000");
     }
 }
