@@ -6,27 +6,19 @@
 //!
 //! Key performance features include:
 //! - Parallel worksheet generation using Rayon scopes.
-//! - Parallel column-width auto-fitting using lock-free atomic maximum operations (`AtomicU64`).
+//! - Parallel column-width measurement using Rayon local reductions.
 //! - Structured serialization driving automated table formatting.
 
 use clap::ValueEnum;
 use claudiofsr_lib::get_style;
 use indicatif::{MultiProgress, ProgressBar};
 use rayon::prelude::*;
-use rust_xlsxwriter::{Table, Worksheet, workbook::Workbook};
+use rust_xlsxwriter::{Table, Worksheet, cell_autofit_width, workbook::Workbook};
 use serde::{
     Deserialize, Serialize,
     ser::{self, SerializeSeq, SerializeStruct, Serializer},
 };
-use std::{
-    fs::File,
-    io::BufWriter,
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
 use crate::{
     AnaliseDosCreditos, BUFFER_CAPACITY, ConsolidacaoCST, DocsFiscais, EFDError, EFDResult,
@@ -447,16 +439,13 @@ fn setup_worksheet(
     Ok(())
 }
 
-/// Espaçamento entre caracteres visíveis (tracking), em unidades do dígito "0".
-const TRACKING: f64 = 0.05;
 /// Linhas em que o cabeçalho pode quebrar (ver `set_row_height(0, 64)`).
 const LINHAS_DO_CABECALHO: f64 = 4.0;
 
-/// Ajusta a largura de cada coluna ao conteúdo exibido.
+/// Ajusta todas as colunas ao conteúdo que será exibido no Excel.
 ///
-/// As células são medidas em paralelo diretamente via `Serialize` (sem `Iterable`,
-/// sem `dyn Any` e sem alocações por célula). O máximo de cada coluna é mantido em
-/// `AtomicU64` com os bits do `f64` (para não negativos, `fetch_max` preserva a ordem).
+/// Mede o conteúdo antes de alterar a planilha. O Rayon calcula máximos locais e
+/// os combina ao final, sem sincronização compartilhada por célula.
 fn auto_fit<T>(
     worksheet: &mut Worksheet,
     lines: &[T],
@@ -466,11 +455,11 @@ fn auto_fit<T>(
 where
     T: Serialize + Sync,
 {
-    let _ = validar_num_colunas(headers.len())?;
-    let larguras = medir_larguras(lines, headers, configs);
+    let larguras = medir_larguras(lines, headers, configs)?;
 
-    for (i, largura) in larguras.into_iter().enumerate() {
-        worksheet.set_column_width(i as u16, largura)?;
+    for (indice, largura) in larguras.into_iter().enumerate() {
+        // `medir_larguras` valida previamente o limite de 16.384 colunas do Excel.
+        worksheet.set_column_width(indice as u16, largura)?;
     }
     Ok(())
 }
@@ -487,28 +476,66 @@ fn validar_num_colunas(num_cols: usize) -> EFDResult<u16> {
     Ok(num_cols as u16)
 }
 
-/// Largura final de cada coluna, em unidades do Excel (sem efeito colateral).
-fn medir_larguras<T>(lines: &[T], headers: &[&str], configs: &[(u16, FormatKey)]) -> Vec<f64>
+/// Mede todas as linhas em paralelo e combina os máximos de cada coluna.
+/// O `try_fold` mantém máximos locais por partição; o `try_reduce` os combina.
+fn medir_larguras<T>(
+    lines: &[T],
+    headers: &[&str],
+    configs: &[(u16, FormatKey)],
+) -> EFDResult<Vec<f64>>
 where
     T: Serialize + Sync,
 {
-    let maximos: Vec<AtomicU64> = headers.iter().map(|_| AtomicU64::new(0)).collect();
+    let num_cols = usize::from(validar_num_colunas(headers.len())?);
+    if configs.len() != num_cols
+        || configs
+            .iter()
+            .enumerate()
+            .any(|(indice, (coluna, _))| usize::from(*coluna) != indice)
+    {
+        return Err(EFDError::Other(
+            "auto_fit: cada cabeçalho deve ter exatamente uma configuração, na mesma ordem.".into(),
+        ));
+    }
+
     let teto_dados = teto_largura_dados();
+    let maximos = lines
+        .par_iter()
+        .enumerate()
+        .try_fold(
+            || vec![0.0_f64; num_cols],
+            |mut maximos, (indice, line)| -> Result<Vec<f64>, usize> {
+                line.serialize(LarguraLinha {
+                    headers,
+                    configs,
+                    maximos: &mut maximos,
+                    teto_dados,
+                    col: 0,
+                })
+                .map_err(|_| indice + 1)?;
+                Ok(maximos)
+            },
+        )
+        .try_reduce(
+            || vec![0.0_f64; num_cols],
+            |mut total, parcial| -> Result<Vec<f64>, usize> {
+                for (atual, valor) in total.iter_mut().zip(parcial) {
+                    *atual = atual.max(valor);
+                }
+                Ok(total)
+            },
+        )
+        .map_err(|linha| {
+            EFDError::Other(format!(
+                "auto_fit: falha ao medir a linha de dados {linha}; a estrutura Serde não corresponde aos cabeçalhos ou contém um tipo não suportado."
+            ))
+        })?;
 
-    lines.par_iter().for_each(|line| {
-        let _ = line.serialize(LarguraLinha {
-            configs,
-            maximos: &maximos,
-            teto_dados,
-            col: 0,
-        });
-    });
-
-    headers
+    Ok(headers
         .iter()
         .zip(maximos)
-        .map(|(nome, maximo)| largura_da_coluna(f64::from_bits(maximo.into_inner()), nome))
-        .collect()
+        .map(|(nome, dados)| largura_da_coluna(dados, nome))
+        .collect())
 }
 
 /// Escala de uma fonte em relação à fonte padrão do Excel.
@@ -526,47 +553,43 @@ fn teto_largura_dados() -> f64 {
     (WIDTH_MAX - MARGEM) / escala_da_fonte(FONT_SIZE) + 1.0
 }
 
-/// Largura de um caractere, em múltiplos do dígito "0" (aproximação da fonte Calibri).
+/// Largura real do dígito `0` na tabela Calibri 11 do `rust_xlsxwriter`.
+/// A normalização por essa referência evita contar o fator de escala duas vezes.
+static PIXELS_POR_DIGITO_CALIBRI_11: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+    f64::from(cell_autofit_width("0").saturating_sub(cell_autofit_width(""))).max(1.0)
+});
+
+/// Métricas ASCII do `rust_xlsxwriter`, armazenadas uma única vez.
+static LARGURAS_ASCII: std::sync::LazyLock<[f64; 128]> = std::sync::LazyLock::new(|| {
+    let padding = cell_autofit_width("");
+    std::array::from_fn(|indice| {
+        let caractere = char::from(indice as u8);
+        f64::from(cell_autofit_width(&caractere.to_string()).saturating_sub(padding))
+            / *PIXELS_POR_DIGITO_CALIBRI_11
+    })
+});
+
+/// O `rust_xlsxwriter` usa os mesmos pixels para todos os caracteres não ASCII.
+static LARGURA_UNICODE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+    f64::from(cell_autofit_width("é").saturating_sub(cell_autofit_width("")))
+        / *PIXELS_POR_DIGITO_CALIBRI_11
+});
+
+/// Largura de um caractere segundo a tabela pública do `rust_xlsxwriter`.
 #[inline]
 fn largura_caractere(c: char) -> f64 {
-    match c {
-        ' ' => 0.45,
-        '.' | ',' | ':' | ';' | '!' | '|' | '\'' | 'i' | 'j' | 'l' | 'I' => 0.5,
-        '(' | ')' | '[' | ']' | '-' | '/' | 'f' | 'r' | 't' => 0.6,
-        'w' => 1.1,
-        'm' => 1.5,
-        'M' | 'W' => 1.45,
-        // Acentos combinantes (NFD) e caracteres de largura zero não ocupam espaço.
-        '\u{0300}'..='\u{036F}' | '\u{200B}'..='\u{200D}' | '\u{FEFF}' => 0.0,
-        // Ideogramas e caracteres de largura total ocupam duas células.
-        c if (c as u32) >= 0x2E80 => 2.0,
-        c if c.is_uppercase() => 1.15,
-        _ => 1.0,
+    if c.is_ascii() {
+        LARGURAS_ASCII[c as usize]
+    } else {
+        *LARGURA_UNICODE
     }
 }
 
-/// Largura do texto: a da sua linha mais larga, com tracking entre glifos visíveis.
-///
-/// Caracteres de largura zero anexam-se ao glifo anterior: não ocupam espaço nem
-/// recebem tracking. Chave de 44 dígitos: 44 + 43 × 0,05 = 46,15.
+/// Largura do texto: maior linha visível, sem espaçamento artificial entre glifos.
 fn largura_texto(texto: &str) -> f64 {
     texto
         .lines()
-        .map(|linha| {
-            let mut largura = 0.0_f64;
-            let mut anterior_visivel = false;
-            for c in linha.chars() {
-                let glifo = largura_caractere(c);
-                if glifo > 0.0 {
-                    if anterior_visivel {
-                        largura += TRACKING;
-                    }
-                    largura += glifo;
-                    anterior_visivel = true;
-                }
-            }
-            largura
-        })
+        .map(|linha| linha.chars().map(largura_caractere).sum::<f64>())
         .fold(0.0, f64::max)
 }
 
@@ -575,10 +598,19 @@ fn largura_texto(texto: &str) -> f64 {
 fn digitos_inteiros(valor: f64) -> usize {
     let inteiro = valor.abs().trunc();
     if !inteiro.is_finite() || inteiro < 1.0 {
-        1
-    } else {
-        inteiro.log10().floor() as usize + 1
+        return 1;
     }
+
+    // `log10().floor()` pode errar uma unidade perto de potências de dez devido
+    // ao arredondamento binário. As comparações corrigem os dois limites.
+    let mut digitos = inteiro.log10().floor() as usize + 1;
+    let limite_inferior = 10_f64.powi((digitos - 1) as i32);
+    if inteiro < limite_inferior {
+        digitos -= 1;
+    } else if digitos < 309 && inteiro >= 10_f64.powi(digitos as i32) {
+        digitos += 1;
+    }
+    digitos
 }
 
 /// Largura de um real conforme o formato da coluna (fonte única em `excel_format.rs`).
@@ -593,18 +625,19 @@ fn largura_numero(valor: f64, chave: FormatKey) -> f64 {
         return largura_texto(&valor.to_string());
     };
     let digitos = digitos_inteiros(valor.abs() + formato.meio_ulp);
-    let virgula = largura_caractere(',');
-    let milhares = if formato.milhar {
-        ((digitos - 1) / 3) as f64 * virgula
-    } else {
-        0.0
-    };
+    let largura_digito = largura_caractere('0');
+    let largura_separador = largura_caractere(',');
+    let separadores_milhar = if formato.milhar { (digitos - 1) / 3 } else { 0 };
     let sinal = if valor < 0.0 {
         largura_caractere('-')
     } else {
         0.0
     };
-    sinal + digitos as f64 + milhares + virgula + formato.casas as f64
+
+    sinal
+        + digitos as f64 * largura_digito
+        + (separadores_milhar + 1) as f64 * largura_separador
+        + formato.casas as f64 * largura_digito
 }
 
 /// Largura de um inteiro conforme o formato da coluna.
@@ -623,7 +656,7 @@ fn largura_inteiro(valor: i128, chave: FormatKey) -> f64 {
     } else {
         0.0
     };
-    sinal + digitos as f64
+    sinal + digitos as f64 * largura_caractere('0')
 }
 
 /// Largura da coluna (unidades do Excel) para os dados e o cabeçalho.
@@ -685,49 +718,63 @@ macro_rules! impl_ser_inteiros {
     };
 }
 
-/// Serializador de linha: encaminha cada campo para [`LarguraCampo`] e acumula o máximo,
-/// interrompendo a medição na coluna assim que atinge `teto_dados` (`WIDTH_MAX`).
-struct LarguraLinha<'a> {
+/// Serializa uma linha e atualiza os máximos locais de suas colunas.
+struct LarguraLinha<'a, 'header> {
+    headers: &'a [&'header str],
     configs: &'a [(u16, FormatKey)],
-    maximos: &'a [AtomicU64],
+    maximos: &'a mut [f64],
     teto_dados: f64,
     col: usize,
 }
 
-impl<'a> SerializeStruct for LarguraLinha<'a> {
+impl<'a, 'header> SerializeStruct for LarguraLinha<'a, 'header> {
     type Ok = ();
     type Error = ErroMedicao;
 
     fn serialize_field<T: ?Sized + Serialize>(
         &mut self,
-        _key: &'static str,
+        key: &'static str,
         value: &T,
     ) -> Result<(), ErroMedicao> {
-        if let (Some(&(_, chave)), Some(maximo)) =
-            (self.configs.get(self.col), self.maximos.get(self.col))
-        {
-            let atual = f64::from_bits(maximo.load(Ordering::Relaxed));
-            if atual < self.teto_dados
-                && let Ok(largura) = value.serialize(LarguraCampo(chave))
-            {
-                maximo.fetch_max(largura.max(0.0).to_bits(), Ordering::Relaxed);
-            }
+        let Some(nome_esperado) = self.headers.get(self.col).copied() else {
+            return Err(ErroMedicao);
+        };
+        let Some(&(coluna, chave)) = self.configs.get(self.col) else {
+            return Err(ErroMedicao);
+        };
+        let Some(maximo) = self.maximos.get_mut(self.col) else {
+            return Err(ErroMedicao);
+        };
+
+        if nome_esperado != key || usize::from(coluna) != self.col {
+            return Err(ErroMedicao);
         }
+
+        if *maximo < self.teto_dados {
+            let largura = value.serialize(LarguraCampo(chave))?;
+            if !largura.is_finite() || largura < 0.0 {
+                return Err(ErroMedicao);
+            }
+            *maximo = (*maximo).max(largura);
+        }
+
         self.col += 1;
         Ok(())
     }
 
     fn end(self) -> Result<(), ErroMedicao> {
-        debug_assert_eq!(
-            self.col,
-            self.configs.len(),
-            "LarguraLinha: número de campos serializados difere dos cabeçalhos"
-        );
-        Ok(())
+        if self.col == self.headers.len()
+            && self.col == self.configs.len()
+            && self.col == self.maximos.len()
+        {
+            Ok(())
+        } else {
+            Err(ErroMedicao)
+        }
     }
 }
 
-impl<'a> Serializer for LarguraLinha<'a> {
+impl<'a, 'header> Serializer for LarguraLinha<'a, 'header> {
     type Ok = ();
     type Error = ErroMedicao;
     type SerializeSeq = ser::Impossible<(), ErroMedicao>;
@@ -810,13 +857,7 @@ impl SerializeSeq for LarguraSeq {
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), ErroMedicao> {
         let item = value.serialize(LarguraCampo(self.chave))?;
         if !self.primeiro {
-            if self.largura > 0.0 {
-                self.largura += TRACKING;
-            }
             self.largura += largura_texto(", ");
-            if item > 0.0 {
-                self.largura += TRACKING;
-            }
         }
         self.largura += item;
         self.primeiro = false;
@@ -870,7 +911,7 @@ impl Serializer for LarguraCampo {
     );
 
     fn serialize_bool(self, v: bool) -> Result<f64, ErroMedicao> {
-        Ok(if v { 4.0 } else { 5.0 })
+        Ok(largura_texto(if v { "TRUE" } else { "FALSE" }))
     }
     fn serialize_f32(self, v: f32) -> Result<f64, ErroMedicao> {
         self.serialize_f64(f64::from(v))
@@ -891,7 +932,7 @@ impl Serializer for LarguraCampo {
         Ok(largura_texto(v))
     }
     fn serialize_bytes(self, _v: &[u8]) -> Result<f64, ErroMedicao> {
-        Ok(0.0)
+        Err(ErroMedicao)
     }
     fn serialize_none(self) -> Result<f64, ErroMedicao> {
         Ok(0.0)
@@ -941,12 +982,11 @@ impl Serializer for LarguraCampo {
         _name: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStruct, ErroMedicao> {
-        let largura = if self.0 == FormatKey::Date {
-            LARGURA_DATE
+        if self.0 == FormatKey::Date {
+            Ok(LarguraStruct(LARGURA_DATE))
         } else {
-            0.0
-        };
-        Ok(LarguraStruct(largura))
+            Err(ErroMedicao)
+        }
     }
 
     impl_ser_erro!(
@@ -971,14 +1011,42 @@ mod tests_largura_serde {
     #[test]
     fn largura_texto_e_chave_44_digitos() {
         let chave = "35240100000000000191550010000000011000000010";
-        assert!((largura_texto(chave) - 46.15).abs() < 1e-9);
+        assert!((largura_texto(chave) - 44.0).abs() < 1e-9);
     }
 
     #[test]
     fn largura_numero_arredonda_e_formata_milhar_e_sinal() {
-        assert!((largura_numero(999.999, FormatKey::Value) - 7.0).abs() < 1e-9);
-        assert!((largura_numero(-1234.5, FormatKey::Value) - 7.6).abs() < 1e-9);
-        assert!((largura_numero(1.65, FormatKey::Aliquota) - 5.5).abs() < 1e-9);
+        assert!(
+            (largura_numero(999.999, FormatKey::Value) - 50.0 / *PIXELS_POR_DIGITO_CALIBRI_11)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (largura_numero(-1234.5, FormatKey::Value) - 55.0 / *PIXELS_POR_DIGITO_CALIBRI_11)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (largura_numero(1.65, FormatKey::Aliquota) - 39.0 / *PIXELS_POR_DIGITO_CALIBRI_11)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn contagem_de_digitos_e_exata_nas_potencias_de_dez() {
+        for (valor, esperado) in [
+            (0.0, 1),
+            (9.999, 1),
+            (10.0, 2),
+            (99.999, 2),
+            (100.0, 3),
+            (1_000_000.0, 7),
+            (1e20, 21),
+            (f64::MAX, 309),
+        ] {
+            assert_eq!(digitos_inteiros(valor), esperado, "{valor}");
+        }
     }
 
     #[test]
@@ -1009,7 +1077,7 @@ mod tests_largura_serde {
             .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ItensDocsFiscais)))
             .collect();
 
-        let larguras = medir_larguras(&[doc], headers, &configs);
+        let larguras = medir_larguras(&[doc], headers, &configs).unwrap();
         assert_eq!(larguras.len(), headers.len());
         assert!(
             larguras
@@ -1040,7 +1108,7 @@ mod tests_largura_serde {
             .enumerate()
             .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ConsolidacaoCST)))
             .collect();
-        let cst_larguras = medir_larguras(&[cst_row], cst_headers, &cst_configs);
+        let cst_larguras = medir_larguras(&[cst_row], cst_headers, &cst_configs).unwrap();
         assert_eq!(cst_larguras.len(), cst_headers.len());
 
         let nat_row = AnaliseDosCreditos {
@@ -1063,7 +1131,7 @@ mod tests_largura_serde {
             .enumerate()
             .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::AnaliseCreditos)))
             .collect();
-        let nat_larguras = medir_larguras(&[nat_row], nat_headers, &nat_configs);
+        let nat_larguras = medir_larguras(&[nat_row], nat_headers, &nat_configs).unwrap();
         assert_eq!(nat_larguras.len(), nat_headers.len());
     }
 
@@ -1126,7 +1194,7 @@ mod tests_largura_serde {
             .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ItensDocsFiscais)))
             .collect();
 
-        let larguras = medir_larguras(&[gigante, pequeno], headers, &configs);
+        let larguras = medir_larguras(&[gigante, pequeno], headers, &configs).unwrap();
         let idx_descr = headers
             .iter()
             .position(|&h| h == "Descrição do Item")

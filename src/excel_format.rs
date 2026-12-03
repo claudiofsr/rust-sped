@@ -11,7 +11,7 @@ pub const HEADER_FONT_SIZE: f64 = 12.0;
 pub const MAX_NUMBER_OF_ROWS: usize = 1_000_000;
 /// Largura mínima e máxima de coluna, em unidades do Excel (largura do dígito "0" da fonte padrão).
 pub const WIDTH_MIN: f64 = 10.0;
-pub const WIDTH_MAX: f64 = 160.0;
+pub const WIDTH_MAX: f64 = 180.0;
 /// Tamanho da fonte padrão do Excel (Calibri 11): referência da unidade de largura.
 pub const FONTE_PADRAO: f64 = 11.0;
 /// Largura, em pixels, do dígito "0" da fonte padrão (Calibri 11, 96 dpi): base da unidade de largura.

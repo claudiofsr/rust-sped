@@ -36,35 +36,85 @@ fn doc_com_chave(chave: &str, formatar: bool) -> DocsFiscais {
 }
 
 #[test]
-/// Tracking entre glifos visíveis; NFD, ZWSP e BOM não ocupam espaço nem recebem tracking.
-fn texto_medido_com_tracking_e_largura_zero() {
-    for (texto, esperado) in [
+/// Unicode segue o fallback documentado pelo `rust_xlsxwriter` (8 px por caractere).
+fn texto_medido_com_metricas_excel_para_ascii_e_unicode() {
+    let px = *PIXELS_POR_DIGITO_CALIBRI_11;
+    for (texto, pixels) in [
         ("", 0.0),
-        ("ab", 2.05),
-        ("abcdeg", 6.25),     // 6 letras + 5 × 0,05
-        ("ab\nabcdeg", 6.25), // a linha mais larga vence
-        ("cafe", 3.75),
-        ("cafe\u{0301}", 3.75), // acento combinante (NFD)
-        ("a\u{200B}b", 2.05),   // ZWSP
-        ("\u{FEFF}", 0.0),      // BOM
-        (CHAVE_44, 46.15),      // 44 + 43 × 0,05
+        ("ab", 15.0),
+        ("abcdeg", 44.0),
+        ("ab\nabcdeg", 44.0),
+        ("cafe", 26.0),
+        ("cafe\u{0301}", 34.0),
+        ("a\u{200B}b", 23.0),
+        ("\u{FEFF}", 8.0),
+        ("界", 8.0),
+        ("😀", 8.0),
+        (CHAVE_44, 308.0),
     ] {
         let obtido = largura_texto(texto);
-        assert!(aprox(obtido, esperado), "{texto:?}: {obtido}");
+        assert!(aprox(obtido, pixels / px), "{texto:?}: {obtido}");
     }
     assert!(largura_texto("illi") < largura_texto("aaaa"));
     assert!(largura_texto("aaaa") < largura_texto("MMMM"));
 }
 
 #[test]
+fn largura_texto_usa_metricas_publicas_do_rust_xlsxwriter() {
+    let padding = cell_autofit_width("");
+    for texto in ["abc", "CNPJ Base", "1234567890", "WMWM"] {
+        let pixels = cell_autofit_width(texto).saturating_sub(padding);
+        let esperado = f64::from(pixels) / *PIXELS_POR_DIGITO_CALIBRI_11;
+        assert!(
+            aprox(largura_texto(texto), esperado),
+            "{texto}: {}",
+            largura_texto(texto)
+        );
+    }
+    assert!(largura_texto("WWWW") > largura_texto("iiii"));
+    assert!(aprox(
+        largura_caractere('界'),
+        8.0 / *PIXELS_POR_DIGITO_CALIBRI_11
+    ));
+    assert!(aprox(
+        largura_caractere('😀'),
+        8.0 / *PIXELS_POR_DIGITO_CALIBRI_11
+    ));
+    assert!(aprox(
+        largura_texto("cafe\u{0301}"),
+        34.0 / *PIXELS_POR_DIGITO_CALIBRI_11
+    ));
+    assert!(aprox(
+        largura_caractere('é'),
+        f64::from(cell_autofit_width("é") - padding) / *PIXELS_POR_DIGITO_CALIBRI_11
+    ));
+}
+
+#[test]
 /// Reais e inteiros seguem o formato da célula, inclusive o carry do arredondamento.
 fn numeros_e_inteiros_seguem_o_formato_da_celula() {
     for (valor, chave, esperado) in [
-        (1_234_567.89, FormatKey::Value, 10.5),
-        (-0.5, FormatKey::Value, 4.1),
-        (999.999, FormatKey::Value, 7.0), // exibe "1.000,00"
-        (1.65, FormatKey::Aliquota, 5.5),
-        (9.99999, FormatKey::Aliquota, 6.5), // exibe "10.0000"
+        (
+            1_234_567.89,
+            FormatKey::Value,
+            75.0 / *PIXELS_POR_DIGITO_CALIBRI_11,
+        ),
+        (-0.5, FormatKey::Value, 30.0 / *PIXELS_POR_DIGITO_CALIBRI_11),
+        (
+            999.999,
+            FormatKey::Value,
+            50.0 / *PIXELS_POR_DIGITO_CALIBRI_11,
+        ), // exibe "1.000,00"
+        (
+            1.65,
+            FormatKey::Aliquota,
+            39.0 / *PIXELS_POR_DIGITO_CALIBRI_11,
+        ),
+        (
+            9.99999,
+            FormatKey::Aliquota,
+            46.0 / *PIXELS_POR_DIGITO_CALIBRI_11,
+        ), // exibe "10.0000"
     ] {
         let obtido = largura_numero(valor, chave);
         assert!(aprox(obtido, esperado), "{valor} {chave:?}: {obtido}");
@@ -129,15 +179,15 @@ fn celulas_de_cada_tipo_sao_medidas_pelo_que_o_excel_exibe() {
     assert!(aprox(medir_campo(FormatKey::Date, &data), LARGURA_DATE));
     assert!(aprox(
         medir_campo(FormatKey::Default, &String::from(CHAVE_44)),
-        46.15
+        44.0
     ));
     assert!(aprox(
         medir_campo(FormatKey::Default, &Arc::<str>::from(CHAVE_44)),
-        46.15
+        44.0
     ));
     assert!(aprox(
         medir_campo(FormatKey::Default, &Some(Arc::<str>::from("ab"))),
-        2.05
+        15.0 / *PIXELS_POR_DIGITO_CALIBRI_11
     ));
     assert!(aprox(
         medir_campo(
@@ -164,10 +214,10 @@ fn largura_da_coluna_respeita_conteudo_cabecalho_e_limites() {
         WIDTH_MAX
     ));
 
-    // Chave crua de 44 dígitos: 46,15 × 9/6,8 + margem = 64,08 → 65.
+    // 44 dígitos de 7 px; a escala da fonte e a margem são aplicadas uma única vez.
     assert!(aprox(
         largura_da_coluna(largura_texto(CHAVE_44), "Chave"),
-        65.0
+        62.0
     ));
 
     // Rótulo longo ocupa mais que um curto e cabe no texto na fonte dos dados.
@@ -191,14 +241,15 @@ fn chave_formatada_do_excel_tem_largura_justa() {
 
     let formatada = doc_com_chave(CHAVE_44, true);
     assert_eq!(formatada.chave_doc.len(), 59);
-    let larguras = medir_larguras(&[formatada], headers, &configs);
-    // 44 dígitos + 8 '-' (0,6) + 6 '.' (0,5) + 1 '/' (0,6) + 58 × 0,05 = 55,30; × 9/6,8 + 3 = 76,19.
-    assert!(aprox(larguras[idx], 77.0), "{}", larguras[idx]);
+    let larguras = medir_larguras(&[formatada], headers, &configs).unwrap();
+    // Métricas Calibri 11: (44×7 + 8×5 + 6×4 + 1×6) px / 7 px;
+    // após a escala da fonte e a margem, o arredondamento resulta em 75.
+    assert!(aprox(larguras[idx], 75.0), "{}", larguras[idx]);
     assert!(larguras[idx] < 94.0);
 
     let crua = doc_com_chave(CHAVE_44, false);
-    let larguras = medir_larguras(&[crua], headers, &configs);
-    assert!(aprox(larguras[idx], 65.0), "{}", larguras[idx]);
+    let larguras = medir_larguras(&[crua], headers, &configs).unwrap();
+    assert!(aprox(larguras[idx], 62.0), "{}", larguras[idx]);
 }
 
 #[test]
@@ -210,11 +261,11 @@ fn a_largura_acompanha_o_maior_valor_de_todas_as_linhas() {
     let curta = doc_com_chave("123", false);
     let longa = doc_com_chave(CHAVE_44, false);
 
-    let so_curta = medir_larguras(std::slice::from_ref(&curta), headers, &configs);
-    let ambas = medir_larguras(&[curta, longa.clone(), longa], headers, &configs);
+    let so_curta = medir_larguras(std::slice::from_ref(&curta), headers, &configs).unwrap();
+    let ambas = medir_larguras(&[curta, longa.clone(), longa], headers, &configs).unwrap();
 
     assert!(ambas[idx] > so_curta[idx]);
-    assert!(aprox(ambas[idx], 65.0));
+    assert!(aprox(ambas[idx], 62.0));
 }
 
 #[test]
@@ -223,7 +274,7 @@ fn todas_as_larguras_ficam_entre_o_minimo_e_o_maximo() {
     let configs = configs_de(headers, SHEET);
 
     for linhas in [vec![], vec![DocsFiscais::default()]] {
-        let larguras = medir_larguras(&linhas, headers, &configs);
+        let larguras = medir_larguras(&linhas, headers, &configs).unwrap();
         assert_eq!(larguras.len(), headers.len());
         assert!(
             larguras
@@ -232,6 +283,138 @@ fn todas_as_larguras_ficam_entre_o_minimo_e_o_maximo() {
             "{larguras:?}"
         );
     }
+}
+
+#[test]
+fn medir_larguras_rejeita_esquema_serde_incompativel() {
+    #[derive(Serialize)]
+    struct LinhaComCampoExtra {
+        nome: String,
+        extra: String,
+    }
+
+    let linha = LinhaComCampoExtra {
+        nome: "EMPRESA FICTICIA".into(),
+        extra: "CAMPO FICTICIO".into(),
+    };
+    let headers = ["nome"];
+    let configs = [(0, FormatKey::Default)];
+    let erro = medir_larguras(&[linha], &headers, &configs).unwrap_err();
+    assert!(erro.to_string().contains("linha de dados 1"));
+
+    #[derive(Serialize)]
+    struct LinhaComCampoAusente {
+        nome: String,
+    }
+
+    let linha = LinhaComCampoAusente {
+        nome: "EMPRESA FICTICIA".into(),
+    };
+    let headers = ["nome", "ausente"];
+    let configs = [(0, FormatKey::Default), (1, FormatKey::Default)];
+    assert!(medir_larguras(&[linha], &headers, &configs).is_err());
+
+    #[derive(Serialize)]
+    struct LinhaComNomeDivergente {
+        #[serde(rename = "outro_nome")]
+        nome: String,
+    }
+
+    let linha = LinhaComNomeDivergente {
+        nome: "EMPRESA FICTICIA".into(),
+    };
+    let headers = ["nome"];
+    let configs = [(0, FormatKey::Default)];
+    assert!(medir_larguras(&[linha], &headers, &configs).is_err());
+}
+
+#[test]
+fn medir_larguras_rejeita_tipo_serde_nao_suportado() {
+    #[derive(Serialize)]
+    struct LinhaComTupla {
+        valor: (u8, u8),
+    }
+
+    let linha = LinhaComTupla { valor: (12, 34) };
+    let headers = ["valor"];
+    let configs = [(0, FormatKey::Default)];
+    assert!(medir_larguras(&[linha], &headers, &configs).is_err());
+
+    #[derive(Serialize)]
+    struct Detalhe {
+        texto: String,
+    }
+    #[derive(Serialize)]
+    struct LinhaComStructInterna {
+        detalhe: Detalhe,
+    }
+
+    let linha = LinhaComStructInterna {
+        detalhe: Detalhe {
+            texto: "DADO FICTICIO".into(),
+        },
+    };
+    let headers = ["detalhe"];
+    let configs = [(0, FormatKey::Default)];
+    assert!(medir_larguras(&[linha], &headers, &configs).is_err());
+
+    struct Bytes(Vec<u8>);
+    impl Serialize for Bytes {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_bytes(&self.0)
+        }
+    }
+    #[derive(Serialize)]
+    struct LinhaComBytes {
+        valor: Bytes,
+    }
+
+    let linha = LinhaComBytes {
+        valor: Bytes(vec![1, 2, 3]),
+    };
+    let headers = ["valor"];
+    let configs = [(0, FormatKey::Default)];
+    assert!(medir_larguras(&[linha], &headers, &configs).is_err());
+}
+
+#[test]
+fn medir_larguras_rejeita_configuracoes_duplicadas_ou_fora_de_ordem() {
+    let headers = ["A", "B"];
+    let configs = [(1, FormatKey::Default), (0, FormatKey::Default)];
+    assert!(medir_larguras::<DocsFiscais>(&[], &headers, &configs).is_err());
+
+    let configs_incompletas = [(0, FormatKey::Default)];
+    assert!(medir_larguras::<DocsFiscais>(&[], &headers, &configs_incompletas).is_err());
+
+    let configs_duplicadas = [(0, FormatKey::Default), (0, FormatKey::Center)];
+    assert!(medir_larguras::<DocsFiscais>(&[], &headers, &configs_duplicadas).is_err());
+}
+
+#[test]
+fn medir_larguras_e_deterministico_em_diferentes_pools_rayon() {
+    let headers = DocsFiscais::get_headers();
+    let configs = configs_de(headers, SHEET);
+    let linhas: Vec<DocsFiscais> = (1..=128)
+        .map(|tamanho| doc_com_chave(&"1".repeat(tamanho % 44 + 1), false))
+        .collect();
+
+    let sequencial = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| medir_larguras(&linhas, headers, &configs))
+        .unwrap();
+    let paralelo = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap()
+        .install(|| medir_larguras(&linhas, headers, &configs))
+        .unwrap();
+
+    assert_eq!(sequencial, paralelo);
 }
 
 #[test]

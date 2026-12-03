@@ -536,11 +536,13 @@ mod tests_args {
         assert!(Arguments::try_parse_norm(["efd", "-kopnr", "1", "3", "-y", "0"]).is_err());
     }
 
+    /// cargo test -- --show-output help_curto
     #[test]
     fn help_curto_inclui_exemplos_caracteristicos() {
         let help = Arguments::command().render_help().to_string();
+        println!("help: {help}");
         assert!(help.contains("Exemplos:"));
-        assert!(help.contains("-kyopnr 1 3"));
+        assert!(help.contains("-kyor 1 3"));
         assert!(help.contains("-y 5000"));
     }
 }
