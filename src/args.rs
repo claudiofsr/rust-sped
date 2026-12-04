@@ -1,5 +1,5 @@
 use clap::{
-    CommandFactory, Parser,
+    ArgAction, CommandFactory, Parser,
     builder::styling::{AnsiColor, Color, Style},
 };
 use clap_complete::{Generator, Shell, generate};
@@ -31,130 +31,118 @@ pub fn get_styles() -> clap::builder::Styles {
 
 /// Template para customizar a exibição do Help.
 const APPLET_TEMPLATE: &str = "\
-{before-help}
-{about}
-{author-with-newline}
-{usage-heading} {usage}
+{before-help}{about-with-newline}{author-with-newline}
+Uso: {usage}
 
-{all-args}
-{after-help}";
+{all-args}{after-help}";
 
 const EXEMPLOS_USO: &str = "\
 Exemplos:
   efd-contribuicoes -f
-      Lista os arquivos SPED EFD encontrados no diretório atual.
-
+      Lista e numera os arquivos SPED EFD do diretório atual.
   efd-contribuicoes -cr 1 3
-      Limpa a tela e analisa os arquivos 1 a 3, gerando o Excel consolidado.
-
+      Limpa a tela, analisa os arquivos 1 a 3 e gera o Excel.
+  efd-contribuicoes -r 1 12 -pn
+      Gera somente o CSV.
   efd-contribuicoes -psr 4 6 --concat-csv
-      Processa em streaming (RAM limitada) e gera o CSV único consolidado 
-      além das planilhas de consolidação.
-
+      Processa em streaming e gera o CSV único consolidado.
   efd-contribuicoes -kor 1 12
-      Extrai todas as chaves únicas ordenadas de operações
-      de crédito (CST 50 a 66) em `novo/chaves.txt`.
-
+      Grava em `novo/chaves.txt` as chaves das operações de crédito.
   efd-contribuicoes -kyor 1 3
-      Particiona as chaves por tipo em `novo/chaves-<tipo>-parte<NN>.txt`
-      com o padrão de 999 linhas por arquivo.
-
+      Separa as chaves por tipo, com 999 linhas por arquivo.
   efd-contribuicoes -kor 1 3 -y 5000
-      Mesmo particionamento por tipo, definindo o máximo de 5000 linhas por arquivo.";
+      Separa as chaves por tipo, com 5000 linhas por arquivo.";
+
+// Seções da ajuda, exibidas na ordem em que aparecem em `Arguments`.
+const SELECAO: &str = "Seleção de arquivos";
+const FILTROS: &str = "Filtros e rateio";
+const SAIDA: &str = "Arquivos de saída";
+const CHAVES: &str = "Chaves de acesso";
+const STREAMING: &str = "Modo streaming";
+const DESEMPENHO: &str = "Memória e paralelismo";
+const GERAL: &str = "Geral";
 
 #[derive(Parser, Debug)]
 #[command(
     author,
     version,
-    about,
-    long_about = "Lê, processa e consolida múltiplos arquivos TXT do SPED, \
-    gerando relatórios em Excel e CSV.",
-    next_line_help = true,
+    about = "Analisa arquivos SPED EFD Contribuições (PIS/Pasep e Cofins).",
+    long_about = "Analisa arquivos SPED EFD Contribuições (PIS/Pasep e Cofins).\n\n\
+    Execute no diretório dos arquivos `PISCOFINS_*.txt` (subdiretórios incluídos). \
+    Os relatórios em Excel e CSV são gravados em `novo/`.",
+    override_usage = concat!(env!("CARGO_PKG_NAME"), " [OPÇÕES]"),
     help_template = APPLET_TEMPLATE,
     after_help = EXEMPLOS_USO,
     styles = get_styles(),
+    max_term_width = 100,
+    disable_help_flag = true,
+    disable_version_flag = true,
 )]
 pub struct Arguments {
-    /// Limpa a tela do terminal antes de apresentar a análise.
-    ///
-    /// Clear the terminal screen before presenting the analysis of EFD files.
-    #[arg(short('c'), long("clear_terminal"), default_value_t = false)]
-    pub clear_terminal: bool,
-
-    /// Ativar mensagens de debug (ex: detalhes de correlações do Bloco M).
-    #[arg(short = 'd', long)]
-    pub debug: bool,
-
-    /// Exclui itens de operações de SAÍDA dos arquivos finais (Excel/CSV).
-    ///
-    /// Delete output operations items from Excel and CSV files.
-    ///
-    /// Ou seja, não imprimir nos arquivos finais as operações em que:
-    ///
-    /// Tipo de Operação = Saídas
-    #[arg(
-        short,
-        long,
-        value_parser,
-        verbatim_doc_comment,
-        default_value_t = false
-    )]
-    pub excluir_saidas: bool,
-
-    /// Excluir CST 49 do Rateio da Receita Bruta.
-    ///
-    /// Ou seja, restringir o intervalo de '1 <= CST <= 49'
-    /// para '1 <= CST <= 9' no cálculo da Receita Bruta utilizada
-    /// no rateio dos créditos.
-    #[arg(
-        short('t'),
-        long,
-        value_parser,
-        verbatim_doc_comment,
-        default_value_t = false
-    )]
-    pub excluir_cst_49: bool,
-
-    /// Listar arquivos SPED EFD encontrados no diretório atual.
-    ///
-    /// Find SPED EFD files.
-    #[arg(
-        short,
-        long,
-        value_parser,
-        verbatim_doc_comment,
-        default_value_t = false
-    )]
+    /// Lista os arquivos SPED EFD encontrados.
+    #[arg(short, long, help_heading = SELECAO)]
     pub find: bool,
 
-    /// Grava apenas as chaves dos documentos fiscais (NFe, CTe, ...).
+    /// Analisa o arquivo N ou o intervalo entre dois números.
     ///
-    /// Write only the access keys of the fiscal documents.
+    /// Use os números exibidos por `--find`.
     ///
-    /// Sem `--keys-lines` (`-y`), grava todas as chaves de 44 dígitos numéricos, únicas e em
-    /// ordem crescente, em `novo/chaves.txt` (sem particionamento).
+    /// Exemplos: `-r 1` (apenas o primeiro) e `-r 1 5` (do primeiro ao quinto).
+    #[arg(short, long, value_name = "N", num_args = 1..=2, help_heading = SELECAO)]
+    pub range: Option<Vec<usize>>,
+
+    /// Remove as operações de saída dos detalhes e das chaves.
+    #[arg(short, long, help_heading = FILTROS)]
+    pub excluir_saidas: bool,
+
+    /// Retém, entre entradas e saídas, somente as que geram crédito.
     ///
-    /// Com `--keys-lines N` (`-y N`), particiona por tipo (NFe, CTe, MDFe, NFCe, CTeOS e
-    /// OUTROS) em `novo/chaves-<tipo>-parte<NN>.txt`, com no máximo `N` linhas por arquivo e
-    /// padding dinâmico de zeros (`01`..`99`, `001`..`999`, ...).
+    /// São as operações com Natureza da Base de Cálculo dos Créditos.
+    #[arg(short, long, help_heading = FILTROS)]
+    pub operacoes_de_creditos: bool,
+
+    /// Exclui o CST 49 do rateio da receita bruta.
     ///
-    /// Sem tabelas: Excel e CSV são desativados automaticamente. O progresso é exibido em stderr.
-    ///
-    /// Combine com -o e/ou -e para filtrar as chaves como nos arquivos finais.
-    ///
-    /// Funciona também com --stream.
+    /// A receita bruta passa a considerar os CST 1 a 9, em vez de 1 a 49.
+    #[arg(short = 't', long, help_heading = FILTROS)]
+    pub excluir_cst_49: bool,
+
+    /// Gera o arquivo CSV (requer `-r`).
+    #[arg(short = 'p', long = "csv", requires = "range", help_heading = SAIDA)]
+    pub print_csv: bool,
+
+    /// Não gera a planilha Excel (requer `-r`).
+    #[arg(short, long, requires = "range", help_heading = SAIDA)]
+    pub no_excel: bool,
+
+    /// Modo de memória usado na geração do Excel.
     #[arg(
-        short = 'k',
+        short = 'm',
         long,
-        verbatim_doc_comment,
+        value_enum,
+        value_name = "MODO",
+        default_value_t = ExcelMemoryMode::default(),
+        help_heading = SAIDA
+    )]
+    pub memory_mode: ExcelMemoryMode,
+
+    /// Grava somente as chaves de acesso dos documentos fiscais (requer `-r`).
+    ///
+    /// As chaves de 44 dígitos são gravadas sem repetição e em ordem crescente em
+    /// `novo/chaves.txt`. Excel e CSV não são gerados. Combine com `-e` ou `-o` para filtrar.
+    #[arg(
+        short,
+        long,
         requires = "range",
-        conflicts_with_all = ["find", "debug"]
+        conflicts_with_all = ["find", "debug"],
+        help_heading = CHAVES
     )]
     pub keys: bool,
 
-    /// Particiona as chaves por tipo em `novo/chaves-<tipo>-parte<NN>.txt` (padrão: 999 linhas se omitido N).
+    /// Separa as chaves por tipo, com até N linhas por arquivo (requer `-k`).
     ///
-    /// Split keys by document type into `novo/chaves-<tipo>-parte<NN>.txt` (default: 999 lines if N is omitted).
+    /// Sem N, usa 999. Os tipos são NFe, CTe, MDFe, NFCe, CTeOS e OUTROS, gravados em
+    /// `novo/chaves-<tipo>-parte<NN>.txt`.
     #[arg(
         short = 'y',
         long = "keys-lines",
@@ -162,143 +150,71 @@ pub struct Arguments {
         requires = "keys",
         num_args = 0..=1,
         default_missing_value = "999",
-        value_parser = clap::value_parser!(u32).range(1..)
+        value_parser = clap::value_parser!(u32).range(1..),
+        help_heading = CHAVES
     )]
     pub keys_lines: Option<u32>,
 
-    /**
-    Gera o arquivo de auto-complete para o shell especificado (bash, zsh, fish, etc).
-
-    If provided, outputs the completion file for given shell.
-
-    Usage example with Z-shell ou Zsh:
-
-    #### Example (as root):
-
-    Generate completions to efd-contribuicoes.
-
-    Visible to all system users.
-
-    ```console
-
-    mkdir -p /usr/local/share/zsh/site-functions
-
-    efd-contribuicoes -g zsh > /usr/local/share/zsh/site-functions/_efd-contribuicoes
-
-    rustup completions zsh > /usr/local/share/zsh/site-functions/_rustp
-
-    rustup completions zsh cargo > /usr/local/share/zsh/site-functions/_cargo
-
-    compinit && zsh
-
-    ```
-
-    See `rustup completions` for detailed help.
-    */
-    #[arg(short('g'), long("generate"), value_enum)]
-    pub generator: Option<Shell>,
-
-    /// Seleciona o modo de consumo de memória para a geração da planilha Excel.
+    /// Processa os arquivos com uso limitado de RAM.
     ///
-    /// Select the memory consumption mode for generating the Excel spreadsheet.
-    #[arg(
-        short('m'),
-        long("memory-mode"),
-        value_enum,
-        verbatim_doc_comment,
-        default_value_t = ExcelMemoryMode::default()
-    )]
-    pub memory_mode: ExcelMemoryMode,
-
-    /// Retém apenas itens que geram crédito (50 <= CST <= 66).
+    /// O Excel consolidado contém somente as abas de consolidação. Se não couber na RAM
+    /// estimada, é gerado um Excel por CNPJ base.
     ///
-    /// Retain only credit entries (50 <= CST <= 66)
-    ///
-    /// Reter apenas itens de operações de crédito em arquivos Excel e CSV.
-    ///
-    /// Ou seja, imprimir nos arquivos finais itens de operações com alguma
-    ///
-    /// Natureza da Base de Cálculo.
-    #[arg(
-        short,
-        long,
-        value_parser,
-        verbatim_doc_comment,
-        default_value_t = false
-    )]
-    pub operacoes_de_creditos: bool,
-
-    /// Gerar arquivo CSV.
-    ///
-    /// Print CSV (Comma Separated Values) file.
-    #[arg(
-        short('p'),
-        long("csv"),
-        value_parser,
-        verbatim_doc_comment,
-        default_value_t = false,
-        requires = "range"
-    )]
-    pub print_csv: bool,
-
-    /// Desativar a criação da planilha Excel (habilitada por padrão).
-    ///
-    /// Do NOT generate the Excel (.xlsx) file.
-    ///
-    /// Por padrão, o programa sempre gera o arquivo Excel.
-    /// Use esta opção para desativar essa geração.
-    #[arg(
-        short,
-        long,
-        verbatim_doc_comment,
-        default_value_t = false,
-        requires = "range"
-    )]
-    pub no_excel: bool,
-
-    /// Selecione arquivos SPED EFD para analisar especificando o intervalo
-    ///
-    /// Select SPED EFD files to analyze by specifying the range.
-    ///
-    /// Seja N o número de arquivos SPED EFD encontrados no diretório.
-    ///
-    /// Para analisar apenas um arquivo X (número inteiro de 1 a N) digite a opção: --range X ou -r X.
-    ///
-    /// Para analisar arquivos de X a Y (inteiros de 1 a N) digite a opção: --range X Y ou -r X Y.
-    ///
-    /// Exemplo: '-r 1' (apenas o primeiro), '-r 1 5' (do primeiro ao quinto).
-    #[arg(short, long, value_parser, verbatim_doc_comment, required = false, num_args = 1..=2)]
-    pub range: Option<Vec<usize>>,
-
-    /// Modo streaming: processa arquivos com uso limitado de RAM.
-    ///
-    /// Cada arquivo gera dados temporários em `novo/spill` durante o processamento.
-    /// Consolida todos os CNPJs em um único Excel (ou um por CNPJ base se exceder
-    /// a RAM disponível), contendo apenas as abas de consolidação.
-    #[arg(short = 's', long)]
+    /// Atenção: cada execução remove os arquivos `.agg`, `.csv`, `.xlsx` e `.tmp` de
+    /// `novo/spill/`.
+    #[arg(short, long, help_heading = STREAMING)]
     pub stream: bool,
 
-    /// Gera um arquivo Excel mensal (com as 3 abas) por arquivo EFD em `novo/spill` (modo --stream).
+    /// Gera um Excel completo por arquivo EFD em `novo/spill` (requer `-s`).
     ///
-    /// Inclui a aba detalhada `Itens de Docs Fiscais`, respeitando -e, -o, -t e -m.
-    /// Pode ser combinado com -n (--no-excel) para gerar apenas os arquivos mensais.
-    #[arg(long = "xlsx-mensal", requires = "stream")]
+    /// Respeita `-e`, `-o`, `-t` e `-m`. Com `-n`, o Excel consolidado não é gerado.
+    #[arg(long, requires = "stream", help_heading = STREAMING)]
     pub xlsx_mensal: bool,
 
-    /// Gera o CSV final único, idêntico ao do modo global (modo --stream; requer -p).
-    #[arg(long = "concat-csv", requires_all = ["stream", "print_csv"])]
+    /// Gera o CSV final único (requer `-s` e `-p`).
+    #[arg(long, requires_all = ["stream", "print_csv"], help_heading = STREAMING)]
     pub concat_csv: bool,
 
-    /// Fator de expansão estimado: RAM de pico = tamanho do arquivo x fator (modo global, --stream e --keys).
+    /// Limita o número de workers paralelos (padrão: número de CPUs).
     ///
-    /// Calibre com: /usr/bin/time -v efd-contribuicoes -r 1 (ou -sr 1 no streaming).
-    /// (Maximum resident set size / tamanho do arquivo).
-    #[arg(long = "mem-factor", default_value_t = 6.0)]
+    /// O limite de RAM pode reduzir o número de arquivos simultâneos.
+    #[arg(short, long, value_name = "N", help_heading = DESEMPENHO)]
+    pub jobs: Option<usize>,
+
+    /// Estimativa do pico de RAM: tamanho do arquivo × F.
+    ///
+    /// Para calibrar, divida o "Maximum resident set size" de
+    /// `/usr/bin/time -v efd-contribuicoes -r 1` pelo tamanho do arquivo.
+    #[arg(long, value_name = "F", default_value_t = 6.0, help_heading = DESEMPENHO)]
     pub mem_factor: f64,
 
-    /// Limite de workers paralelos (padrão: nº de CPUs); o orçamento de RAM pode reduzi-lo.
-    #[arg(short = 'j', long)]
-    pub jobs: Option<usize>,
+    /// Limpa a tela do terminal antes da análise.
+    #[arg(short, long, help_heading = GERAL)]
+    pub clear_terminal: bool,
+
+    /// Exibe mensagens de depuração.
+    #[arg(short, long, help_heading = GERAL)]
+    pub debug: bool,
+
+    /// Imprime o script de autocompletar do shell indicado.
+    ///
+    /// Para gerar e instalar a partir do código-fonte: `./update_completions.sh --install`.
+    #[arg(
+        short = 'g',
+        long = "generate",
+        value_enum,
+        value_name = "SHELL",
+        help_heading = GERAL
+    )]
+    pub generator: Option<Shell>,
+
+    /// Exibe a ajuda (`-h` resumida, `--help` detalhada).
+    #[arg(short = 'h', long = "help", action = ArgAction::Help, help_heading = GERAL)]
+    pub ajuda: Option<bool>,
+
+    /// Exibe a versão.
+    #[arg(short = 'V', long = "version", action = ArgAction::Version, help_heading = GERAL)]
+    pub versao: Option<bool>,
 }
 
 /// Flags curtas que consomem o restante do mesmo token quando agrupadas (ex.: `-gzsh`, `-j4`).

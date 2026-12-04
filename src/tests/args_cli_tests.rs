@@ -117,3 +117,39 @@ fn nome_do_executavel_segue_o_pacote() {
     use clap::CommandFactory;
     assert_eq!(Arguments::command().get_name(), "efd-contribuicoes");
 }
+
+#[test]
+fn ajuda_em_portugues_e_organizada_em_secoes() {
+    use clap::CommandFactory;
+    let ajuda = Arguments::command().render_long_help().to_string();
+    for trecho in [
+        "Uso: efd-contribuicoes [OPÇÕES]",
+        "Seleção de arquivos:",
+        "Filtros e rateio:",
+        "Arquivos de saída:",
+        "Chaves de acesso:",
+        "Modo streaming:",
+        "Memória e paralelismo:",
+        "Geral:",
+        "--clear-terminal",
+    ] {
+        assert!(ajuda.contains(trecho), "ausente na ajuda: {trecho}");
+    }
+    assert!(!ajuda.contains("Options:"));
+}
+
+#[test]
+fn flags_de_ajuda_versao_e_limpeza() {
+    use clap::error::ErrorKind;
+    for (flag, esperado) in [
+        ("-h", ErrorKind::DisplayHelp),
+        ("--help", ErrorKind::DisplayHelp),
+        ("-V", ErrorKind::DisplayVersion),
+        ("--version", ErrorKind::DisplayVersion),
+    ] {
+        let erro = Arguments::try_parse_from(["efd", flag]).unwrap_err();
+        assert_eq!(erro.kind(), esperado, "{flag}");
+    }
+    assert!(Arguments::try_parse_from(["efd", "--clear-terminal", "-f"]).is_ok());
+    assert!(Arguments::try_parse_from(["efd", "--clear_terminal", "-f"]).is_err());
+}

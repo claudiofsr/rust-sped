@@ -28,14 +28,12 @@ use crate::{
 /// Memory consumption strategies for Excel file generation.
 #[derive(Default, ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExcelMemoryMode {
-    /// Constant memory profile that writes row data progressively to disk.
-    /// Best for processing very large files under tight system memory constraints.
+    /// Grava as linhas progressivamente em disco: menor uso de RAM.
     ConstantMemory,
-    /// Low memory profile focused on compact structures utilizing shared strings.
+    /// Estruturas compactas com textos compartilhados: pouca RAM.
     #[default]
     LowMemory,
-    /// Fully buffered in-memory structure processed in parallel via Rayon.
-    /// Offers the highest throughput at the cost of transient memory usage.
+    /// Monta as abas em paralelo na memória: mais rápido, usa mais RAM.
     InMemory,
 }
 

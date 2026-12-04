@@ -50,7 +50,7 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 | Opção | Descrição |
 |---|---|
 | `-f`, `--find` | Lista os arquivos SPED EFD encontrados |
-| `-r`, `--range X [Y]` | Seleciona o arquivo X ou o intervalo de X a Y |
+| `-r`, `--range N [N]` | Seleciona o arquivo X ou o intervalo de X a Y |
 | `-p`, `--csv` | Gera CSV (requer `-r`) |
 | `-n`, `--no-excel` | Não gera Excel (requer `-r`) |
 | `-e`, `--excluir-saidas` | Remove as operações de saída dos detalhes e das chaves |
@@ -64,10 +64,10 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 | `--concat-csv` | Gera um CSV final único (requer `-s` e `-p`) |
 | `-k`, `--keys` | Extrai somente as chaves de acesso (requer `-r`) |
 | `-y`, `--keys-lines [N]` | Divide as chaves por tipo, com até N linhas por arquivo (padrão: 999; requer `-k`) |
-| `-c`, `--clear_terminal` | Limpa a tela antes da análise |
+| `-c`, `--clear-terminal` | Limpa a tela antes da análise |
 | `-d`, `--debug` | Exibe mensagens de depuração |
 | `-g`, `--generate SHELL` | Gera o script de autocompletar |
-| `-h`, `--help` | Exibe a ajuda |
+| `-h`, `--help` | Exibe a ajuda resumida (`-h`) ou detalhada (`--help`) |
 | `-V`, `--version` | Exibe a versão |
 
 ## Arquivos gerados
@@ -137,14 +137,27 @@ cargo test cnpj_tests
 
 ## Autocompletar
 
-Exemplo para Zsh:
+Gere os scripts a partir do código-fonte e instale-os para Zsh, Bash e Fish:
 
 ```console
-mkdir -p ~/.zfunc
-efd-contribuicoes -g zsh > ~/.zfunc/_efd-contribuicoes
+./update_completions.sh --install
+exec zsh
 ```
 
-Em `~/.zshrc`, antes de `compinit`, adicione `fpath=(~/.zfunc $fpath)`. Há scripts prontos para Bash, Elvish, Fish, PowerShell e Zsh em [`completions/`](completions/).
+O script do Zsh é instalado em `/usr/local/share/zsh/site-functions` (com `sudo`, se necessário), e o cache do `compinit` é removido. Sem `--install`, os scripts são apenas gerados em [`completions/`](completions/), inclusive para Elvish e PowerShell.
+
+Para instalar somente o do Zsh usando o executável já instalado:
+
+```console
+efd-contribuicoes -g zsh | sudo tee /usr/local/share/zsh/site-functions/_efd-contribuicoes >/dev/null
+```
+
+Se o Tab não completar no Zsh, recrie o cache:
+
+```console
+rm -f ~/.zcompdump*(N) ~/.cache/zcompdump*(N)
+exec zsh
+```
 
 ## Desenvolvimento
 
