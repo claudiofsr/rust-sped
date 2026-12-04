@@ -856,74 +856,6 @@ impl<T: AsRef<str>> ToDecimal for Option<T> {
     }
 }
 
-/*
-// Otimizado: T: AsRef<str> evita .to_string() imediato
-impl<T: AsRef<str>> ToDecimal for Option<T> {
-    fn to_decimal(
-        &self,
-        file_path: &Path,
-        line_number: usize,
-        field_name: &str,
-    ) -> EFDResult<Option<Decimal>> {
-        self.as_ref()
-            .map(|s| s.as_ref())
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                // 1. Decisão: Precisa de limpeza?
-                // Usamos bytes para o check inicial (altíssima performance)
-                let bytes = s.as_bytes();
-                let needs_cleaning = bytes.iter().any(|&b| b == b',' || b == b'.');
-
-                let result = if needs_cleaning {
-                    // 2. Slow Path: Slice-Pushing (Otimizado para "1.234,56")
-                    let mut cleaned = String::with_capacity(bytes.len());
-                    let mut start = 0;
-
-                    for (i, &b) in bytes.iter().enumerate() {
-                        match b {
-                            b'.' => {
-                                // Pula o ponto de milhar: flush do acumulado até aqui
-                                if i > start {
-                                    cleaned.push_str(&s[start..i]);
-                                }
-                                start = i + 1;
-                            }
-                            b',' => {
-                                // Troca decimal: flush e insere ponto padrão
-                                if i > start {
-                                    cleaned.push_str(&s[start..i]);
-                                }
-                                cleaned.push('.');
-                                start = i + 1;
-                            }
-                            _ => {} // Digitos e sinais são ignorados aqui e pegos no flush
-                        }
-                    }
-
-                    // Flush final do último segmento de dígitos
-                    if start < bytes.len() {
-                        cleaned.push_str(&s[start..]);
-                    }
-
-                    Decimal::from_str_exact(&cleaned)
-                } else {
-                    Decimal::from_str_exact(s)
-                };
-
-                // 3. Tratamento de Erro Unificado (DRY)
-                result.map_loc(|source| EFDError::ParseDecimalError {
-                    source,
-                    valor_str: s.to_string(),
-                    campo_nome: field_name.to_string(),
-                    arquivo: file_path.to_path_buf(),
-                    linha_num: line_number,
-                })
-            })
-            .transpose()
-    }
-}
-*/
-
 /// A trait to convert an `Option<T>` to `EFDResult<Option<NaiveDate>>`.
 pub trait ToNaiveDate {
     fn to_optional_date(
@@ -1052,52 +984,6 @@ impl<T: AsRef<str>> ToNaiveDate for Option<T> {
     }
 }
 
-/*
-// Otimizado: Zero allocation no caminho feliz para datas completas (8 chars)
-impl<T: AsRef<str>> ToNaiveDate for Option<T> {
-    fn to_optional_date(
-        &self,
-        file_path: &Path,
-        line_number: usize,
-        field_name: &str,
-    ) -> EFDResult<Option<NaiveDate>> {
-        self.as_ref()
-            .map(|s| s.as_ref())
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let date_format = "%-d%-m%Y";
-                let result = if s.len() == 8 {
-                    // Formato DDMMYYYY: Parse direto do slice (Zero Copy)
-                    NaiveDate::parse_from_str(s, date_format)
-                } else {
-                    // Formato MMYYYY: Requer alocação para prefixar '01'
-                    let day_month_year = format!("01{}", s);
-                    NaiveDate::parse_from_str(&day_month_year, date_format)
-                };
-
-                result.map_loc(|source| EFDError::ParseDateError {
-                    source,
-                    data_str: s.to_string(),
-                    campo_nome: field_name.to_string(),
-                    arquivo: file_path.to_path_buf(),
-                    line_number,
-                })
-            })
-            .transpose()
-    }
-
-    fn to_date(
-        &self,
-        file_path: &Path,
-        line_number: usize,
-        field_name: &str,
-    ) -> EFDResult<NaiveDate> {
-        self.to_optional_date(file_path, line_number, field_name)?
-            .ok_or_else(|| EFDError::KeyNotFound(field_name.to_string()))
-    }
-}
-*/
-
 /// Trait para converter `Option<T>` em `Option<String>` (trimada e não vazia).
 pub trait ToOptionalString {
     fn to_optional_string(&self) -> Option<String>;
@@ -1158,6 +1044,15 @@ where
     }
 }
 
+// ============================================================================
+// ToCNPJ
+// ============================================================================
+
+/// Total de caracteres de um CNPJ normalizado.
+const CNPJ_LEN: usize = 14;
+/// Caracteres que antecedem os dois dígitos verificadores.
+const CNPJ_BASE_LEN: usize = 12;
+
 /// Trait para validação e conversão de CNPJ (Alfanumérico 14 dígitos).
 pub trait ToCNPJ {
     /// Limpa e valida o CNPJ. Retorna Some(Arc<str>) se válido, None se vazio, ou Erro se inválido.
@@ -1176,73 +1071,62 @@ pub trait ToCNPJ {
         line_number: usize,
         registro: &str,
         field_name: &str,
-    ) -> EFDResult<Arc<str>>;
+    ) -> EFDResult<Arc<str>> {
+        self.to_optional_cnpj(file_path, line_number, registro, field_name)?
+            .map_loc(|_| EFDError::KeyNotFound(field_name.to_string()))
+    }
 }
 
 /// Normaliza o CNPJ sem descartar caracteres desconhecidos silenciosamente.
 /// Aceita apenas A-Z, a-z, 0-9 e os separadores usuais de apresentação.
-fn normalizar_cnpj(valor: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(14);
+/// O resultado fica na pilha, sem alocação no heap.
+fn normalizar_cnpj(valor: &str) -> Option<[u8; CNPJ_LEN]> {
+    let mut cnpj = [0_u8; CNPJ_LEN];
+    let mut len = 0;
+
     for byte in valor.bytes() {
         match byte {
-            b'0'..=b'9' | b'A'..=b'Z' => bytes.push(byte),
-            b'a'..=b'z' => bytes.push(byte.to_ascii_uppercase()),
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {
+                // Encerra imediatamente se houver mais de 14 caracteres.
+                *cnpj.get_mut(len)? = byte.to_ascii_uppercase();
+                len += 1;
+            }
             b'.' | b'/' | b'-' | b' ' | b'\t' => {}
             _ => return None,
         }
     }
 
-    if bytes.len() != 14
-        || !bytes[..12].iter().all(u8::is_ascii_alphanumeric)
-        || !bytes[12..].iter().all(u8::is_ascii_digit)
-    {
+    let (base, dvs) = cnpj.split_at(CNPJ_BASE_LEN);
+    if len != CNPJ_LEN || !dvs.iter().all(u8::is_ascii_digit) {
         return None;
     }
 
     // Os CNPJs numéricos mantêm o comportamento histórico desta biblioteca.
     // Para o novo formato alfanumérico, aplicamos os dois DVs oficiais da RFB/SERPRO.
-    if bytes[..12].iter().any(u8::is_ascii_alphabetic) && !validar_dv_cnpj_alfanumerico(&bytes) {
-        return None;
-    }
-
-    String::from_utf8(bytes).ok()
+    let numerico = base.iter().all(u8::is_ascii_digit);
+    (numerico || validar_dvs_cnpj(&cnpj)).then_some(cnpj)
 }
 
 /// Calcula um DV pelo módulo 11, usando o valor ASCII menos 48 e pesos 2..=9.
 /// A iteração da direita para a esquerda reproduz a distribuição oficial dos pesos.
-fn calcular_dv_cnpj_alfanumerico(base: &[u8]) -> Option<u8> {
-    let soma = base.iter().rev().zip((2_u32..=9).cycle()).try_fold(
-        0_u32,
-        |acumulado, (&caractere, peso)| {
-            let valor = match caractere {
-                b'0'..=b'9' | b'A'..=b'Z' => u32::from(caractere - b'0'),
-                _ => return None,
-            };
-            Some(acumulado + valor * peso)
-        },
-    )?;
+/// Pré-condição: `base` contém apenas 0-9 e A-Z.
+fn calcular_dv_cnpj(base: &[u8]) -> u8 {
+    let soma: u32 = base
+        .iter()
+        .rev()
+        .zip((2..=9).cycle())
+        .map(|(&caractere, peso)| u32::from(caractere - b'0') * peso)
+        .sum();
 
-    let resto = soma % 11;
-    Some(if resto < 2 { 0 } else { (11 - resto) as u8 })
+    match soma % 11 {
+        0 | 1 => 0,
+        resto => (11 - resto) as u8,
+    }
 }
 
-/// Confere os dois DVs numéricos do CNPJ alfanumérico.
-fn validar_dv_cnpj_alfanumerico(cnpj: &[u8]) -> bool {
-    if cnpj.len() != 14 || !cnpj[12..].iter().all(u8::is_ascii_digit) {
-        return false;
-    }
-
-    let Some(dv1) = calcular_dv_cnpj_alfanumerico(&cnpj[..12]) else {
-        return false;
-    };
-    if cnpj[12] != b'0' + dv1 {
-        return false;
-    }
-
-    let mut base_com_dv = Vec::with_capacity(13);
-    base_com_dv.extend_from_slice(&cnpj[..12]);
-    base_com_dv.push(cnpj[12]);
-    calcular_dv_cnpj_alfanumerico(&base_com_dv).is_some_and(|dv2| cnpj[13] == b'0' + dv2)
+/// Confere os dois DVs: cada um é calculado sobre todos os caracteres anteriores.
+fn validar_dvs_cnpj(cnpj: &[u8; CNPJ_LEN]) -> bool {
+    (CNPJ_BASE_LEN..CNPJ_LEN).all(|i| cnpj[i] == b'0' + calcular_dv_cnpj(&cnpj[..i]))
 }
 
 impl<T: AsRef<str>> ToCNPJ for Option<T> {
@@ -1254,11 +1138,11 @@ impl<T: AsRef<str>> ToCNPJ for Option<T> {
         field_name: &str,
     ) -> EFDResult<Option<Arc<str>>> {
         self.as_ref()
-            .map(|s| s.as_ref())
+            .map(AsRef::as_ref)
             .filter(|s| !s.trim().is_empty())
             .map(|s| {
-                let cleaned = normalizar_cnpj(s)
-                    .map(Arc::<str>::from)
+                let cnpj = normalizar_cnpj(s)
+                    .and_then(|bytes| std::str::from_utf8(&bytes).ok().map(Arc::<str>::from))
                     .ok_or_else(|| EFDError::InvalidCNPJ {
                         arquivo: file_path.to_path_buf(),
                         linha_num: line_number,
@@ -1267,20 +1151,9 @@ impl<T: AsRef<str>> ToCNPJ for Option<T> {
                         cnpj: s.to_string(),
                     })
                     .loc()?;
-                Ok(cleaned)
+                Ok(cnpj)
             })
             .transpose()
-    }
-
-    fn to_cnpj(
-        &self,
-        file_path: &Path,
-        line_number: usize,
-        registro: &str,
-        field_name: &str,
-    ) -> EFDResult<Arc<str>> {
-        self.to_optional_cnpj(file_path, line_number, registro, field_name)?
-            .map_loc(|_| EFDError::KeyNotFound(field_name.to_string()))
     }
 }
 
