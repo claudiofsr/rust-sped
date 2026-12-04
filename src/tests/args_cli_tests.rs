@@ -110,3 +110,10 @@ fn help_curto_inclui_exemplos_caracteristicos() {
     assert!(help.contains("-kyor 1 3"));
     assert!(help.contains("-y 5000"));
 }
+
+/// O nome do executável vem do `Cargo.toml` e usa hífen.
+#[test]
+fn nome_do_executavel_segue_o_pacote() {
+    use clap::CommandFactory;
+    assert_eq!(Arguments::command().get_name(), "efd-contribuicoes");
+}

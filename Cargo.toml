@@ -1,5 +1,5 @@
 [package]
-name = "efd_contribuicoes"
+name = "efd-contribuicoes"
 authors = ["Claudio F S Rodrigues <claudiofsrodrigues@gmail.com>"]
 version = "0.1.0"
 edition = "2024"
@@ -133,7 +133,7 @@ opt-level = 1          # Use slightly better optimizations.
 # Se precisar de um binário menor, usar o UPX (Ultimate Packer for eXecutables):
 # No Linux (Manjaro)
 # sudo pacman -S upx
-# upx --best --lzma target/release/efd_contribuicoes
+# upx --best --lzma target/release/efd-contribuicoes
 
 # On Manjaro Linux, install with: pacman -S mingw-w64-gcc
 # rustup target list
@@ -150,7 +150,7 @@ name = "run"
 # cargo bench --bench remove_white_space
 # Uses gnuplot to generate detailed graphs of benchmark results
 # pacman -S gnuplot
-# ver resultado em: ... Rust/projects/efd_contribuicoes/target/criterion/report/index.html
+# ver resultado em: target/criterion/report/index.html
 criterion = { version = "0.8", features = ["html_reports"] }
 plotters = "0.3"
 rand = "0.10"

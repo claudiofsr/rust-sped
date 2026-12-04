@@ -41,25 +41,25 @@ const APPLET_TEMPLATE: &str = "\
 
 const EXEMPLOS_USO: &str = "\
 Exemplos:
-  efd_contribuicoes -f
+  efd-contribuicoes -f
       Lista os arquivos SPED EFD encontrados no diretório atual.
 
-  efd_contribuicoes -cr 1 3
+  efd-contribuicoes -cr 1 3
       Limpa a tela e analisa os arquivos 1 a 3, gerando o Excel consolidado.
 
-  efd_contribuicoes -psr 4 6 --concat-csv
+  efd-contribuicoes -psr 4 6 --concat-csv
       Processa em streaming (RAM limitada) e gera o CSV único consolidado 
       além das planilhas de consolidação.
 
-  efd_contribuicoes -kor 1 12
+  efd-contribuicoes -kor 1 12
       Extrai todas as chaves únicas ordenadas de operações
       de crédito (CST 50 a 66) em `novo/chaves.txt`.
 
-  efd_contribuicoes -kyor 1 3
+  efd-contribuicoes -kyor 1 3
       Particiona as chaves por tipo em `novo/chaves-<tipo>-parte<NN>.txt`
       com o padrão de 999 linhas por arquivo.
 
-  efd_contribuicoes -kor 1 3 -y 5000
+  efd-contribuicoes -kor 1 3 -y 5000
       Mesmo particionamento por tipo, definindo o máximo de 5000 linhas por arquivo.";
 
 #[derive(Parser, Debug)]
@@ -175,7 +175,7 @@ pub struct Arguments {
 
     #### Example (as root):
 
-    Generate completions to efd_contribuicoes.
+    Generate completions to efd-contribuicoes.
 
     Visible to all system users.
 
@@ -183,7 +183,7 @@ pub struct Arguments {
 
     mkdir -p /usr/local/share/zsh/site-functions
 
-    efd_contribuicoes -g zsh > /usr/local/share/zsh/site-functions/_efd_contribuicoes
+    efd-contribuicoes -g zsh > /usr/local/share/zsh/site-functions/_efd-contribuicoes
 
     rustup completions zsh > /usr/local/share/zsh/site-functions/_rustp
 
@@ -291,7 +291,7 @@ pub struct Arguments {
 
     /// Fator de expansão estimado: RAM de pico = tamanho do arquivo x fator (modo global, --stream e --keys).
     ///
-    /// Calibre com: /usr/bin/time -v efd_contribuicoes -r 1 (ou -sr 1 no streaming).
+    /// Calibre com: /usr/bin/time -v efd-contribuicoes -r 1 (ou -sr 1 no streaming).
     /// (Maximum resident set size / tamanho do arquivo).
     #[arg(long = "mem-factor", default_value_t = 6.0)]
     pub mem_factor: f64,

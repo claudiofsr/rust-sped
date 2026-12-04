@@ -8,7 +8,7 @@ cargo build --examples --release
 ./target/release/examples/run examples/efd_data_random
 
 // See the new files:
-// efd_contribuicoes-output.txt
+// efd-contribuicoes-output.txt
 // novo/Info do Contribuinte EFD Contribuicoes.xlsx
 // novo/Info do Contribuinte EFD Contribuicoes.csv
 */
@@ -31,6 +31,7 @@ fn main() -> EFDResult<()> {
     let mut write: Box<&mut dyn Write> = Box::new(&mut write_buffer);
 
     let config = AppConfig {
+        app_name: env!("CARGO_PKG_NAME").into(),
         all_files: vec![arquivo.clone()],
         print_csv: true,
         ..Default::default()

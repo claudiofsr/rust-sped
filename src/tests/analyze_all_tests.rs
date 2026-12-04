@@ -15,7 +15,7 @@ fn test_executar_programa() -> EFDResult<()> {
     let mut write_buffer: Vec<u8> = vec![];
 
     let config = AppConfig {
-        app_name: "efd_contribuicoes".to_string(),
+        app_name: env!("CARGO_PKG_NAME").to_string(),
         all_files: vec![arquivo.clone()],
         print_csv: true,
         ..Default::default()

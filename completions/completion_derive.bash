@@ -1,4 +1,4 @@
-_efd_contribuicoes() {
+_efd__contribuicoes() {
     local i cur prev opts cmd
     COMPREPLY=()
     if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
@@ -14,7 +14,7 @@ _efd_contribuicoes() {
     do
         case "${cmd},${i}" in
             ",$1")
-                cmd="efd_contribuicoes"
+                cmd="efd__contribuicoes"
                 ;;
             *)
                 ;;
@@ -22,7 +22,7 @@ _efd_contribuicoes() {
     done
 
     case "${cmd}" in
-        efd_contribuicoes)
+        efd__contribuicoes)
             opts="-c -d -e -t -f -k -y -g -m -o -p -n -r -s -j -h -V --clear_terminal --debug --excluir-saidas --excluir-cst-49 --find --keys --keys-lines --generate --memory-mode --operacoes-de-creditos --csv --no-excel --range --stream --xlsx-mensal --concat-csv --mem-factor --jobs --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -84,7 +84,7 @@ _efd_contribuicoes() {
 }
 
 if [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 4 || "${BASH_VERSINFO[0]}" -gt 4 ]]; then
-    complete -F _efd_contribuicoes -o nosort -o bashdefault -o default efd_contribuicoes
+    complete -F _efd__contribuicoes -o nosort -o bashdefault -o default efd-contribuicoes
 else
-    complete -F _efd_contribuicoes -o bashdefault -o default efd_contribuicoes
+    complete -F _efd__contribuicoes -o bashdefault -o default efd-contribuicoes
 fi

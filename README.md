@@ -1,6 +1,6 @@
 # rust-sped
 
-Analisador de arquivos **SPED EFD Contribuições** (PIS/Pasep e Cofins) em linha de comando, escrito em Rust. O programa lê vários arquivos TXT e gera relatórios em Excel e CSV. O executável chama-se `efd_contribuicoes`.
+Analisador de arquivos **SPED EFD Contribuições** (PIS/Pasep e Cofins) em linha de comando, escrito em Rust. O programa lê vários arquivos TXT e gera relatórios em Excel e CSV. O executável chama-se `efd-contribuicoes`.
 
 ## Recursos
 
@@ -35,12 +35,12 @@ Para apenas compilar, use `cargo build --release`. O binário fica em `target/re
 Execute o programa no diretório que contém os arquivos SPED.
 
 ```console
-efd_contribuicoes -f              # lista e numera os arquivos encontrados
-efd_contribuicoes -r 1            # analisa o arquivo nº 1
-efd_contribuicoes -r 1 12         # analisa os arquivos de 1 a 12
-efd_contribuicoes -r 1 12 -p      # gera Excel e CSV
-efd_contribuicoes -r 1 12 -pn     # gera somente CSV
-efd_contribuicoes -r 1 12 -o      # detalhes somente das operações de crédito
+efd-contribuicoes -f              # lista e numera os arquivos encontrados
+efd-contribuicoes -r 1            # analisa o arquivo nº 1
+efd-contribuicoes -r 1 12         # analisa os arquivos de 1 a 12
+efd-contribuicoes -r 1 12 -p      # gera Excel e CSV
+efd-contribuicoes -r 1 12 -pn     # gera somente CSV
+efd-contribuicoes -r 1 12 -o      # detalhes somente das operações de crédito
 ```
 
 São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS_<dígitos…>_<dígitos…>.txt`: cada um dos dois trechos após `_` deve começar com ao menos dois dígitos. A busca não diferencia maiúsculas de minúsculas.
@@ -76,7 +76,7 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 |---|---|
 | `novo/Info do Contribuinte EFD Contribuicoes.xlsx` | Planilha Excel |
 | `novo/Info do Contribuinte EFD Contribuicoes.csv` | CSV (com `-p`; no streaming, também requer `--concat-csv`) |
-| `efd_contribuicoes-output.txt` | Resumo da execução, no diretório atual |
+| `efd-contribuicoes-output.txt` | Resumo da execução, no diretório atual |
 | `novo/spill/` | Arquivos intermediários e por EFD do modo streaming |
 | `novo/chaves.txt` | Chaves de acesso (`-k`) |
 | `novo/chaves-<tipo>-parte<NN>.txt` | Chaves divididas por tipo (`-k -y`) |
@@ -86,11 +86,11 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 Indicado para muitos arquivos ou arquivos grandes. Cada EFD é analisado, reduzido a um checkpoint (`.agg`) em `novo/spill/` e descartado da memória. Ao final, os checkpoints são consolidados.
 
 ```console
-efd_contribuicoes -s -r 1 100                      # Excel de consolidação
-efd_contribuicoes -s -r 1 100 -p                   # + um CSV por arquivo em novo/spill
-efd_contribuicoes -s -r 1 100 -p --concat-csv      # + CSV final único em novo/
-efd_contribuicoes -s -r 1 100 --xlsx-mensal        # + um Excel completo por arquivo
-efd_contribuicoes -s -r 1 100 --xlsx-mensal -n     # somente os Excel por arquivo
+efd-contribuicoes -s -r 1 100                      # Excel de consolidação
+efd-contribuicoes -s -r 1 100 -p                   # + um CSV por arquivo em novo/spill
+efd-contribuicoes -s -r 1 100 -p --concat-csv      # + CSV final único em novo/
+efd-contribuicoes -s -r 1 100 --xlsx-mensal        # + um Excel completo por arquivo
+efd-contribuicoes -s -r 1 100 --xlsx-mensal -n     # somente os Excel por arquivo
 ```
 
 - O Excel consolidado contém somente as abas **Consolidação CST** e **Análise dos Créditos**.
@@ -102,10 +102,10 @@ efd_contribuicoes -s -r 1 100 --xlsx-mensal -n     # somente os Excel por arquiv
 ## Chaves de acesso
 
 ```console
-efd_contribuicoes -k -r 1 12              # arquivo único: novo/chaves.txt
-efd_contribuicoes -ko -r 1 12             # somente operações de crédito
-efd_contribuicoes -ky -r 1 12             # por tipo, 999 linhas por arquivo
-efd_contribuicoes -k -y 5000 -r 1 12      # por tipo, 5000 linhas por arquivo
+efd-contribuicoes -k -r 1 12              # arquivo único: novo/chaves.txt
+efd-contribuicoes -ko -r 1 12             # somente operações de crédito
+efd-contribuicoes -ky -r 1 12             # por tipo, 999 linhas por arquivo
+efd-contribuicoes -k -y 5000 -r 1 12      # por tipo, 5000 linhas por arquivo
 ```
 
 As chaves têm 44 dígitos, não se repetem e são gravadas em ordem crescente. Os tipos são NFe (55), CTe (57), MDFe (58), NFCe (65), CTeOS (67) e OUTROS.
@@ -119,7 +119,7 @@ O número de arquivos analisados simultaneamente é limitado a partir de uma est
 Para calibrar o fator, divida o *Maximum resident set size* pelo tamanho do arquivo:
 
 ```console
-/usr/bin/time -v efd_contribuicoes -r 1
+/usr/bin/time -v efd-contribuicoes -r 1
 ```
 
 ## CNPJ alfanumérico
@@ -141,7 +141,7 @@ Exemplo para Zsh:
 
 ```console
 mkdir -p ~/.zfunc
-efd_contribuicoes -g zsh > ~/.zfunc/_efd_contribuicoes
+efd-contribuicoes -g zsh > ~/.zfunc/_efd-contribuicoes
 ```
 
 Em `~/.zshrc`, antes de `compinit`, adicione `fpath=(~/.zfunc $fpath)`. Há scripts prontos para Bash, Elvish, Fish, PowerShell e Zsh em [`completions/`](completions/).
@@ -158,6 +158,8 @@ cargo run --example run examples/efd_data_random   # exemplo com dados fictício
 ```
 
 O código proíbe `unsafe` (`unsafe_code = "forbid"`).
+
+O pacote e o executável chamam-se `efd-contribuicoes`. No código Rust, a biblioteca é importada com `_` no lugar de `-`, conforme a convenção do Cargo.
 
 ## Privacidade
 
