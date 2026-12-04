@@ -1,0 +1,72 @@
+#compdef efd-contribuicoes
+
+autoload -U is-at-least
+
+_efd-contribuicoes() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'*-r+[Analisa o arquivo N ou o intervalo entre dois números]:N:_default' \
+'*--range=[Analisa o arquivo N ou o intervalo entre dois números]:N:_default' \
+'-m+[Modo de memória usado na geração do Excel]:MODO:((constant-memory\:"Grava as linhas progressivamente em disco\: menor uso de RAM"
+low-memory\:"Estruturas compactas com textos compartilhados\: pouca RAM"
+in-memory\:"Monta as abas em paralelo na memória\: mais rápido, usa mais RAM"))' \
+'--memory-mode=[Modo de memória usado na geração do Excel]:MODO:((constant-memory\:"Grava as linhas progressivamente em disco\: menor uso de RAM"
+low-memory\:"Estruturas compactas com textos compartilhados\: pouca RAM"
+in-memory\:"Monta as abas em paralelo na memória\: mais rápido, usa mais RAM"))' \
+'-y+[Separa as chaves por tipo, com até N linhas por arquivo (requer \`-k\`)]::N:_default' \
+'--keys-lines=[Separa as chaves por tipo, com até N linhas por arquivo (requer \`-k\`)]::N:_default' \
+'-j+[Limita o número de workers paralelos (padrão\: número de CPUs)]:N:_default' \
+'--jobs=[Limita o número de workers paralelos (padrão\: número de CPUs)]:N:_default' \
+'--mem-factor=[Estimativa do pico de RAM\: tamanho do arquivo × F]:F:_default' \
+'-g+[Imprime o script de autocompletar do shell indicado]:SHELL:(bash elvish fish powershell zsh)' \
+'--generate=[Imprime o script de autocompletar do shell indicado]:SHELL:(bash elvish fish powershell zsh)' \
+'-f[Lista os arquivos SPED EFD encontrados]' \
+'--find[Lista os arquivos SPED EFD encontrados]' \
+'-e[Remove as operações de saída dos detalhes e das chaves]' \
+'--excluir-saidas[Remove as operações de saída dos detalhes e das chaves]' \
+'-o[Retém, entre entradas e saídas, somente as que geram crédito]' \
+'--operacoes-de-creditos[Retém, entre entradas e saídas, somente as que geram crédito]' \
+'-t[Exclui o CST 49 do rateio da receita bruta]' \
+'--excluir-cst-49[Exclui o CST 49 do rateio da receita bruta]' \
+'-p[Gera o arquivo CSV (requer \`-r\`)]' \
+'--csv[Gera o arquivo CSV (requer \`-r\`)]' \
+'-n[Não gera a planilha Excel (requer \`-r\`)]' \
+'--no-excel[Não gera a planilha Excel (requer \`-r\`)]' \
+'(-f --find -d --debug)-k[Grava somente as chaves de acesso dos documentos fiscais (requer \`-r\`)]' \
+'(-f --find -d --debug)--keys[Grava somente as chaves de acesso dos documentos fiscais (requer \`-r\`)]' \
+'-s[Processa os arquivos com uso limitado de RAM]' \
+'--stream[Processa os arquivos com uso limitado de RAM]' \
+'--xlsx-mensal[Gera um Excel completo por arquivo EFD em \`novo/spill\` (requer \`-s\`)]' \
+'--concat-csv[Gera o CSV final único (requer \`-s\` e \`-p\`)]' \
+'-c[Limpa a tela do terminal antes da análise]' \
+'--clear-terminal[Limpa a tela do terminal antes da análise]' \
+'-d[Exibe mensagens de depuração]' \
+'--debug[Exibe mensagens de depuração]' \
+'-h[Exibe a ajuda (\`-h\` resumida, \`--help\` detalhada)]' \
+'--help[Exibe a ajuda (\`-h\` resumida, \`--help\` detalhada)]' \
+'-V[Exibe a versão]' \
+'--version[Exibe a versão]' \
+&& ret=0
+}
+
+(( $+functions[_efd-contribuicoes_commands] )) ||
+_efd-contribuicoes_commands() {
+    local commands; commands=()
+    _describe -t commands 'efd-contribuicoes commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_efd-contribuicoes" ]; then
+    _efd-contribuicoes "$@"
+else
+    compdef _efd-contribuicoes efd-contribuicoes
+fi
