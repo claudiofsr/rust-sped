@@ -289,16 +289,14 @@ pub struct Arguments {
     #[arg(long = "concat-csv", requires_all = ["stream", "print_csv"])]
     pub concat_csv: bool,
 
-    /// Fator de expansão estimado: RAM de pico = tamanho do arquivo x fator (modo --stream).
+    /// Fator de expansão estimado: RAM de pico = tamanho do arquivo x fator (modo global, --stream e --keys).
     ///
-    /// Calibre com: /usr/bin/time -v efd_contribuicoes -sr 1
+    /// Calibre com: /usr/bin/time -v efd_contribuicoes -r 1 (ou -sr 1 no streaming).
     /// (Maximum resident set size / tamanho do arquivo).
-    #[arg(long = "mem-factor", requires = "stream", default_value_t = 6.0)]
+    #[arg(long = "mem-factor", default_value_t = 6.0)]
     pub mem_factor: f64,
 
-    /// Máximo de arquivos analisados simultaneamente (padrão: nº de CPUs).
-    ///
-    /// O orçamento de RAM pode reduzir esse número automaticamente.
+    /// Limite de workers paralelos (padrão: nº de CPUs); o orçamento de RAM pode reduzi-lo.
     #[arg(short = 'j', long)]
     pub jobs: Option<usize>,
 }
@@ -449,7 +447,7 @@ mod tests_args {
         assert!(Arguments::try_parse_from(["efd", "-r", "1", "-s", "-p", "--concat-csv"]).is_ok());
 
         assert!(Arguments::try_parse_from(["efd", "-f"]).is_ok());
-        assert!(Arguments::try_parse_from(["efd", "-r", "1", "--mem-factor", "4"]).is_err());
+        assert!(Arguments::try_parse_from(["efd", "-r", "1", "--mem-factor", "4"]).is_ok());
         assert!(Arguments::try_parse_from(["efd", "-r", "1", "-s", "--mem-factor", "4"]).is_ok());
     }
 

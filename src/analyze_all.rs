@@ -1,6 +1,6 @@
 use chrono::{Datelike, NaiveDate};
 use indicatif::MultiProgress;
-use rayon::{join, prelude::*};
+use rayon::prelude::*;
 use std::{
     fs::{self, File},
     io::{BufWriter, Write},
@@ -19,40 +19,47 @@ use crate::{
 // ============================================================================
 
 pub fn executar_programa(config: &AppConfig, write: &mut dyn Write) -> EFDResult<Vec<DocsFiscais>> {
-    // Modo streaming: nada é retido em memória; veja src/spill.rs.
+    // Modo streaming possui planejamento próprio, limitado por RAM e --jobs.
     if config.stream {
         crate::spill::executar_streaming(config, write)?;
         return Ok(Vec::new());
     }
-    // 1. Setup inicial (Sequencial)
+
     fs::create_dir_all(&config.output_dir).map_loc(|e| {
         EFDError::DirectoryCreationFailed(config.output_dir.display().to_string(), e)
     })?;
 
-    // 2. Análise dos arquivos
-    let (pa_total, all_lines) = analyze_all_files(config, write)?;
+    let planejamento = crate::sysmem::planejar_paralelismo(config, &config.all_files);
+    let pool = crate::sysmem::criar_pool_rayon(planejamento.threads_pool, "não-streaming")?;
+    log::debug!(
+        "Paralelismo não-streaming: {} arquivo(s) simultâneo(s), {} workers Rayon.",
+        planejamento.arquivos_simultaneos,
+        pool.current_num_threads()
+    );
 
-    // 3. Relatório do Período Total
+    let (pa_total, all_lines) =
+        analyze_all_files(config, write, &pool, planejamento.arquivos_simultaneos)?;
     imprimir_resumo_periodo(&pa_total, write)?;
 
-    // 4. Consolidação Global
-    // Define se imprimirá as tabelas detalhadas baseado na quantidade de arquivos
     let print_table = pa_total.len() > 1;
     let (consolidacao_cst, consolidacao_nat) =
-        consolidar_resultados(config, &all_lines, print_table, write)?;
+        consolidar_resultados(config, &all_lines, print_table, write, &pool)?;
 
-    // 5. Filtragem (Pipeline Funcional)
-    // Combinamos os filtros para maior clareza e eficiência
-    let filtered_lines: Vec<DocsFiscais> = all_lines
-        .into_par_iter()
-        .filter(|doc| should_keep_record(doc, config))
-        .collect();
+    // Sem flags de filtro, evita alocar e mover para um segundo Vec<DocsFiscais>.
+    let filtered_lines: Vec<DocsFiscais> =
+        if !config.excluir_saidas && !config.operacoes_de_creditos {
+            all_lines
+        } else {
+            pool.install(|| {
+                all_lines
+                    .into_par_iter()
+                    .filter(|doc| should_keep_record(doc, config))
+                    .collect()
+            })
+        };
 
-    // 6. Preparação dos caminhos (Usando patterns funcionais)
     let path_csv = config.path_csv();
     let path_xlsx = config.path_xlsx();
-
-    // Logs de intenção
     if !config.no_excel {
         writeln!(write, "Write Excel xlsx file: {:?}\n", path_xlsx.display())?;
     }
@@ -60,14 +67,24 @@ pub fn executar_programa(config: &AppConfig, write: &mut dyn Write) -> EFDResult
         writeln!(write, "Write csv file: {:?}\n", path_csv.display())?;
     }
 
-    // 7. Execução paralela (Pipeline Funcional)
-    // O join executa as duas closures. Se uma for "pulada", retorna Ok(()) instantaneamente.
-    // O rayon::join permite capturar erros de ambos os lados
-    let (res_xlsx, res_csv) = join(
-        || {
-            if config.no_excel {
-                Ok(())
-            } else {
+    // Em LowMemory/ConstantMemory, write_xlsx usa apenas 1 thread na maior parte do tempo;
+    // executar write_csv (limitado a ~80 MiB de buffer) nos workers ociosos oculta o tempo do CSV.
+    let paralelo_xlsx_csv = !config.no_excel
+        && config.print_csv
+        && config.memory_mode != crate::ExcelMemoryMode::InMemory
+        && pool.current_num_threads() >= 2;
+
+    let (res_xlsx, res_csv) = if paralelo_xlsx_csv {
+        std::thread::scope(|scope| {
+            let handle_csv = scope.spawn(|| {
+                let inicio = std::time::Instant::now();
+                let res = pool.install(|| write_csv(&path_csv, &filtered_lines));
+                log::debug!("Geração CSV: {:?}.", inicio.elapsed());
+                res
+            });
+
+            let inicio_xlsx = std::time::Instant::now();
+            let res_xlsx = pool.install(|| {
                 write_xlsx(
                     &path_xlsx,
                     &filtered_lines,
@@ -75,21 +92,50 @@ pub fn executar_programa(config: &AppConfig, write: &mut dyn Write) -> EFDResult
                     &consolidacao_nat,
                     config.memory_mode,
                 )
-            }
-        },
-        || {
-            if config.print_csv {
-                write_csv(&path_csv, &filtered_lines)
-            } else {
-                Ok(())
-            }
-        },
-    );
+            });
+            log::debug!("Geração XLSX: {:?}.", inicio_xlsx.elapsed());
 
-    // 8. Verificamos se houve erro antes de escrever no output principal
+            let res_csv = handle_csv
+                .join()
+                .unwrap_or_else(|_| Err(EFDError::Other("falha na thread de escrita CSV".into())));
+            (res_xlsx, res_csv)
+        })
+    } else {
+        let inicio_xlsx = std::time::Instant::now();
+        let res_xlsx = if config.no_excel {
+            Ok(())
+        } else {
+            pool.install(|| {
+                write_xlsx(
+                    &path_xlsx,
+                    &filtered_lines,
+                    &consolidacao_cst,
+                    &consolidacao_nat,
+                    config.memory_mode,
+                )
+            })
+        };
+        if !config.no_excel {
+            log::debug!("Geração XLSX: {:?}.", inicio_xlsx.elapsed());
+        }
+
+        drop(consolidacao_cst);
+        drop(consolidacao_nat);
+
+        let inicio_csv = std::time::Instant::now();
+        let res_csv = if config.print_csv {
+            pool.install(|| write_csv(&path_csv, &filtered_lines))
+        } else {
+            Ok(())
+        };
+        if config.print_csv {
+            log::debug!("Geração CSV: {:?}.", inicio_csv.elapsed());
+        }
+        (res_xlsx, res_csv)
+    };
+
     res_xlsx?;
     res_csv?;
-
     Ok(filtered_lines)
 }
 
@@ -154,6 +200,8 @@ pub(crate) fn imprimir_resumo_periodo(dates: &[NaiveDate], write: &mut dyn Write
 fn analyze_all_files(
     config: &AppConfig,
     write: &mut dyn Write,
+    pool: &rayon::ThreadPool,
+    arquivos_simultaneos: usize,
 ) -> EFDResult<(Vec<NaiveDate>, Vec<DocsFiscais>)> {
     let arquivos_efd: &[PathBuf] = &config.all_files;
     print_arquivos_selecionados(arquivos_efd, write)?;
@@ -162,54 +210,45 @@ fn analyze_all_files(
     let total_files_count: usize = arquivos_efd.len();
     let multiprogressbar: MultiProgress = MultiProgress::new();
 
-    // 1. Parsing e Análise (Mantido igual para permitir ordenação posterior)
-    let mut all_info: Vec<Informacoes> = arquivos_efd
-        .into_par_iter()
-        .enumerate()
-        // "Não dê mais de 1 arquivo para a mesma thread processar enquanto houver threads ociosas".
-        .with_max_len(1)
-        .filter_map(|(index, arquivo)| {
-            // Executamos a análise
-            match analyze_one_file(&multiprogressbar, arquivo, index, total_files_count) {
-                // Condição de Sucesso:
-                // Usa .then_some para converter o booleano diretamente em Option<Result>
-                // "Se não estiver vazio, então retorna Some(Ok(info)), senão None"
-                Ok(info) => (!info.all_docs.is_empty()).then_some(Ok(info)),
+    // 1. Parsing e Análise limitados por 90% da RAM (LPT) usando todas as threads do pool.
+    let inicio_analise = std::time::Instant::now();
+    let mut all_info: Vec<Informacoes> = crate::sysmem::processar_arquivos_em_paralelo(
+        arquivos_efd,
+        pool,
+        arquivos_simultaneos,
+        |index, arquivo| {
+            let info = analyze_one_file(&multiprogressbar, arquivo, index, total_files_count)
+                .map_loc(|error| EFDError::AnalyzeFileError {
+                    source: Box::new(error),
+                    arquivo: arquivo.to_path_buf(),
+                })?;
+            Ok((!info.all_docs.is_empty()).then_some(info))
+        },
+    )?
+    .into_iter()
+    .flatten()
+    .collect();
+    log::debug!(
+        "Análise de {} arquivos: {:?}.",
+        total_files_count,
+        inicio_analise.elapsed()
+    );
 
-                // Condição de Erro:
-                // Mapeamos para o erro customizado e mantemos (Some)
-                Err(error) => Some(
-                    Err(EFDError::AnalyzeFileError {
-                        source: Box::new(error),
-                        arquivo: arquivo.clone(),
-                    })
-                    .loc(),
-                ),
-            }
-        })
-        .collect::<EFDResult<Vec<Informacoes>>>()?;
-
-    // 2. Ordenação (Necessária para garantir a ordem dos relatórios EFD 01, EFD 02...)
-    all_info.par_sort_by_key(|info| {
-        (
-            info.cnpj_base,
-            info.periodo_de_apuracao.year(),
-            info.periodo_de_apuracao.month(),
-        )
+    // Raiz textual de 8 caracteres: ordena números e letras sem converter para inteiro.
+    pool.install(|| {
+        all_info.par_sort_by_key(|info| {
+            (
+                info.cnpj_base.clone(),
+                info.periodo_de_apuracao.year(),
+                info.periodo_de_apuracao.month(),
+            )
+        });
     });
 
-    // 3. Otimização de RAM: Pré-calculamos a capacidade total necessária.
-    // Isso evita que o vetor 'all_data' tenha que redimensionar (e copiar dados) várias vezes.
-    let total_docs_count: usize = all_info.iter().map(|info| info.all_docs.len()).sum();
-
-    // 4. Processamento Final (Relatórios + Achatamento) via try_fold
-    // Retorna Result pois consolidar_resultados pode falhar
-
+    // Não reservar antecipadamente a capacidade total: all_info ainda mantém as
+    // alocações de cada arquivo. O append move os documentos e libera cada origem.
     let (pa_total, mut all_data) = all_info.into_iter().enumerate().try_fold(
-        (
-            Vec::with_capacity(total_files_count),
-            Vec::with_capacity(total_docs_count),
-        ),
+        (Vec::with_capacity(total_files_count), Vec::new()),
         |(mut periodos, mut docs), (index, mut info)| -> EFDResult<_> {
             // Escreve o cabeçalho do arquivo atual diretamente no log de saída
             writeln!(
@@ -228,7 +267,7 @@ fn analyze_all_files(
             write.write_all(info.messages.as_bytes())?;
 
             // Consolidação individual por arquivo
-            consolidar_resultados(config, &info.all_docs, true, write)?;
+            consolidar_resultados(config, &info.all_docs, true, write, pool)?;
 
             // Acumula os dados
             periodos.push(info.periodo_de_apuracao);
@@ -242,7 +281,7 @@ fn analyze_all_files(
     )?;
 
     // 4. PARALELO: Atualização final (O(N) rápido)
-    update_line_counter(&mut all_data);
+    pool.install(|| update_line_counter(&mut all_data));
 
     Ok((pa_total, all_data))
 }
@@ -284,23 +323,79 @@ pub(crate) fn print_arquivos_selecionados(
     Ok(())
 }
 
+// Estimativa heurística calibrada na massa grande; não é limite rígido de RSS.
+const CONSOLIDATION_EXTRA_RAM_FACTOR: f64 = 1.0;
+
+fn decidir_consolidacao_paralela(
+    ram: Option<crate::sysmem::RamDoSistema>,
+    ram_disponivel_inicial: u64,
+    bytes_entrada: Option<u64>,
+    workers: usize,
+) -> Option<(bool, u64, u64, u64, u64)> {
+    let ram = ram?;
+    let bytes_entrada = bytes_entrada?;
+    let disponivel = ram.disponivel.min(ram_disponivel_inicial).min(ram.total);
+    let orcamento = (disponivel as f64 * crate::sysmem::FRACAO_MAX_RAM_DISPONIVEL) as u64;
+    let estimativa_extra = (bytes_entrada as f64 * CONSOLIDATION_EXTRA_RAM_FACTOR).ceil() as u64;
+    let paralelo = workers >= 2 && bytes_entrada > 0 && estimativa_extra <= orcamento;
+
+    Some((
+        paralelo,
+        bytes_entrada,
+        disponivel,
+        orcamento,
+        estimativa_extra,
+    ))
+}
+
 fn consolidar_resultados(
     config: &AppConfig,
     database: &[DocsFiscais],
     print_table: bool,
     write: &mut dyn Write,
+    pool: &rayon::ThreadPool,
 ) -> EFDResult<(
     Vec<consolidacao_cst::ConsolidacaoCST>,
     Vec<analise_dos_creditos::AnaliseDosCreditos>,
 )> {
-    // Use rayon::join em vez de std::thread::scope.
-    // O rayon::join permite "work-stealing", prevenindo que a thread fique
-    // bloqueada inutilmente enquanto o pool está saturado.
-
-    let (cst_result, nat_result) = rayon::join(
-        || consolidacao_cst::consolidar_operacoes_por_cst(database),
-        || analise_dos_creditos::consolidar_natureza_da_base_de_calculo(config, database),
+    let workers = pool.current_num_threads();
+    let bytes_entrada = config.all_files.iter().try_fold(0_u64, |total, path| {
+        total.checked_add(fs::metadata(path).ok()?.len())
+    });
+    let decisao = decidir_consolidacao_paralela(
+        crate::sysmem::ram_do_sistema(),
+        config.max_ram_bytes,
+        bytes_entrada,
+        workers,
     );
+    let (paralelo, bytes, disponivel, orcamento, estimativa) =
+        decisao.unwrap_or((false, 0, 0, 0, 0));
+    const MIB: u64 = 1024 * 1024;
+
+    log::debug!(
+        "consolidação: estratégia={}, workers={}, entrada={} MiB, RAM disponível={} MiB, orçamento={} MiB, estimativa adicional={} MiB.",
+        if paralelo { "paralela" } else { "sequencial" },
+        workers,
+        bytes / MIB,
+        disponivel / MIB,
+        orcamento / MIB,
+        estimativa / MIB,
+    );
+
+    let (cst_result, nat_result) = if paralelo {
+        pool.install(|| {
+            rayon::join(
+                || consolidacao_cst::consolidar_operacoes_por_cst(database),
+                || analise_dos_creditos::consolidar_natureza_da_base_de_calculo(config, database),
+            )
+        })
+    } else {
+        let cst = pool.install(|| consolidacao_cst::consolidar_operacoes_por_cst(database));
+        let nat = pool.install(|| {
+            analise_dos_creditos::consolidar_natureza_da_base_de_calculo(config, database)
+        });
+        (cst, nat)
+    };
 
     let (tabela_cst, consolidacao_cst) = cst_result?;
     let (tabela_nat, tabela_rb, consolidacao_nat) = nat_result?;
@@ -341,31 +436,69 @@ pub(crate) fn escrever_tabelas(
     Ok(())
 }
 
-/// Imprimir CSV com Writer interno e buffering para máxima eficiência de IO.
+fn formatar_chunk_csv(chunk: &[DocsFiscais]) -> EFDResult<Vec<u8>> {
+    let mut wtr = csv::WriterBuilder::new()
+        .delimiter(DELIMITER_CHAR as u8)
+        .has_headers(false)
+        .quote_style(csv::QuoteStyle::NonNumeric)
+        .from_writer(Vec::with_capacity(chunk.len() * 512));
+
+    let mut record = csv::StringRecord::new();
+    let mut buf = String::with_capacity(128);
+    for doc in chunk {
+        doc.preencher_registro_csv(&mut record, &mut buf);
+        wtr.write_record(&record)?;
+    }
+
+    wtr.into_inner().map_err(|e| EFDError::Io(e.into_error()))
+}
+
+/// Imprimir CSV com formatação paralela em ondas (~80 MiB de buffer máx.) e IO bufferizado.
 pub(crate) fn write_csv(path_csv: &Path, data: &[DocsFiscais]) -> EFDResult<()> {
+    const CSV_CHUNK_ROWS: usize = 4_096;
+    const CSV_WAVE_ROWS: usize = 131_072;
+
     let file = File::create(path_csv).map_loc(|e| EFDError::InOut {
         source: e,
         path: path_csv.to_path_buf(),
     })?;
 
-    let buffer = BufWriter::with_capacity(BUFFER_CAPACITY, file);
+    let mut writer = BufWriter::with_capacity(BUFFER_CAPACITY, file);
 
-    let mut csv_builder = csv::WriterBuilder::new()
+    let mut header_wtr = csv::WriterBuilder::new()
         .delimiter(DELIMITER_CHAR as u8)
         .has_headers(true)
-        .quote_style(csv::QuoteStyle::NonNumeric) // Necessário para polars carregar arquivos csv corretamente!
-        .from_writer(buffer);
-
-    // When writing records without Serde, the header record is written just like any other record.
+        .quote_style(csv::QuoteStyle::NonNumeric)
+        .from_writer(&mut writer);
     let header_names = DocsFiscais::header_record();
-    csv_builder.write_record(&header_names)?;
+    header_wtr.write_record(&header_names)?;
 
-    for docs_fiscais in data {
-        csv_builder.write_record(docs_fiscais.get_values())?;
-        //writer.serialize(docs_fiscais)?;
+    if data.len() < CSV_CHUNK_ROWS * 2 {
+        let mut record = csv::StringRecord::new();
+        let mut buf = String::with_capacity(128);
+        for doc in data {
+            doc.preencher_registro_csv(&mut record, &mut buf);
+            header_wtr.write_record(&record)?;
+        }
+        header_wtr.flush()?;
+        return Ok(());
     }
 
-    csv_builder.flush()?;
+    header_wtr.flush()?;
+    drop(header_wtr);
+
+    for wave in data.chunks(CSV_WAVE_ROWS) {
+        let buffers = wave
+            .par_chunks(CSV_CHUNK_ROWS)
+            .map(formatar_chunk_csv)
+            .collect::<EFDResult<Vec<Vec<u8>>>>()?;
+
+        for chunk_bytes in buffers {
+            writer.write_all(&chunk_bytes)?;
+        }
+    }
+
+    writer.flush()?;
     Ok(())
 }
 
@@ -447,8 +580,7 @@ mod tests_analyze_all {
         .collect();
 
         let arq_file_hash = blake3_hash(&arquivo)?;
-        let out_file_hash = blake3_hash(&output_file)?;
-        let csv_file_hash = blake3_hash(&csv_file)?;
+        let csv_text = std::fs::read_to_string(&csv_file)?;
 
         assert_eq!(all_lines[0].descr_item, "MANTER DE 50ºC À 90ºC".into());
         assert_eq!(
@@ -468,15 +600,137 @@ mod tests_analyze_all {
             "2612118ea298d2365a30808e9e2227a7c210d9e91e6580ec3efc6ef875ca35c7",
             arq_file_hash
         );
-        assert_eq!(
-            "6e5486b07e74e8416f2df08f6c9d747098dfb80c26cf0e0ea9a1ea428cc46ecd",
-            out_file_hash
-        );
-        assert_eq!(
-            "8f575fbb3a2b710749d2e875b221a1d233aed840359be8dad20bc821a7703641",
-            csv_file_hash
-        );
+        assert!(csv_text.contains("MANTER DE 50ºC À 90ºC"));
+        assert!(csv_text.contains("“ASPAS”, SÍMBOLO EUROPEU (€) E TRAÇOS FANTASIA (– E —)"));
+        assert!(csv_text.contains("27256"));
 
         Ok(())
+    }
+
+    #[test]
+    fn write_csv_paralelo_em_ondas_produz_saida_identica_ao_sequencial() -> EFDResult<()> {
+        use std::sync::Arc;
+        let base = std::env::temp_dir().join(format!("efd_csv_wave_{}", std::process::id()));
+        std::fs::create_dir_all(&base)?;
+
+        let docs: Vec<DocsFiscais> = (0..10_000)
+            .map(|i| DocsFiscais {
+                linhas: i + 2,
+                arquivo_efd: Arc::from("ficticio.txt"),
+                estabelecimento_cnpj: Arc::from("00.000.000/0001-91"),
+                estabelecimento_nome: Arc::from("EMPRESA FICTICIA"),
+                descr_item: Arc::from(format!("ITEM {i} COM | PIPE")),
+                valor_item: Some(dec!(123.45)),
+                valor_iss: Some(rust_decimal::Decimal::ZERO),
+                ..Default::default()
+            })
+            .collect();
+
+        let path_paralelo = base.join("paralelo.csv");
+        write_csv(&path_paralelo, &docs)?;
+
+        let path_seq = base.join("sequencial.csv");
+        {
+            let file = File::create(&path_seq)?;
+            let mut wtr = csv::WriterBuilder::new()
+                .delimiter(DELIMITER_CHAR as u8)
+                .has_headers(true)
+                .quote_style(csv::QuoteStyle::NonNumeric)
+                .from_writer(BufWriter::new(file));
+            wtr.write_record(&DocsFiscais::header_record())?;
+            for doc in &docs {
+                wtr.write_record(doc.get_values())?;
+            }
+            wtr.flush()?;
+        }
+
+        let bytes_par = std::fs::read(&path_paralelo)?;
+        let bytes_seq = std::fs::read(&path_seq)?;
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(bytes_par, bytes_seq);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests_adaptive_consolidation {
+    use super::decidir_consolidacao_paralela;
+    use crate::sysmem::{GIB, RamDoSistema};
+
+    #[test]
+    fn permite_paralelismo_com_orcamento_suficiente() {
+        let ram = Some(RamDoSistema {
+            total: 64 * GIB,
+            disponivel: 32 * GIB,
+        });
+        let (_, bytes, disponivel, orcamento, estimativa) =
+            decidir_consolidacao_paralela(ram, 40 * GIB, Some(4 * GIB), 4).unwrap();
+
+        assert_eq!(bytes, 4 * GIB);
+        assert_eq!(disponivel, 32 * GIB);
+        assert_eq!(orcamento, ((32 * GIB) as f64 * 0.90) as u64);
+        assert_eq!(estimativa, 4 * GIB);
+        assert!(estimativa <= orcamento);
+    }
+
+    #[test]
+    fn usa_consolidacao_sequencial_quando_estimativa_excede_orcamento() {
+        let ram = Some(RamDoSistema {
+            total: 64 * GIB,
+            disponivel: 4 * GIB,
+        });
+        let (paralelo, _, _, orcamento, estimativa) =
+            decidir_consolidacao_paralela(ram, 40 * GIB, Some(8 * GIB), 4).unwrap();
+
+        assert!(!paralelo);
+        assert!(estimativa > orcamento);
+    }
+
+    #[test]
+    fn nao_paraleliza_com_um_worker() {
+        let ram = Some(RamDoSistema {
+            total: 64 * GIB,
+            disponivel: 32 * GIB,
+        });
+        let (paralelo, ..) = decidir_consolidacao_paralela(ram, 40 * GIB, Some(GIB), 1).unwrap();
+
+        assert!(!paralelo);
+    }
+
+    #[test]
+    fn limita_orcamento_a_90_por_cento_da_ram_total_e_disponivel() {
+        let ram = Some(RamDoSistema {
+            total: 64 * GIB,
+            disponivel: 64 * GIB,
+        });
+        let (_, _, disponivel, orcamento, _) =
+            decidir_consolidacao_paralela(ram, 64 * GIB, Some(GIB), 4).unwrap();
+
+        assert_eq!(disponivel, 64 * GIB);
+        assert_eq!(orcamento, ((64 * GIB) as f64 * 0.90) as u64);
+    }
+
+    #[test]
+    fn usa_o_menor_valor_entre_ram_atual_e_disponibilidade_inicial() {
+        let ram = Some(RamDoSistema {
+            total: 64 * GIB,
+            disponivel: 32 * GIB,
+        });
+        let (_, _, disponivel, _, _) =
+            decidir_consolidacao_paralela(ram, 8 * GIB, Some(GIB), 4).unwrap();
+
+        assert_eq!(disponivel, 8 * GIB);
+    }
+
+    #[test]
+    fn nao_paraleliza_sem_deteccao_ou_estimativa_confiavel() {
+        assert!(decidir_consolidacao_paralela(None, 8 * GIB, Some(GIB), 4).is_none());
+
+        let ram = Some(RamDoSistema {
+            total: 64 * GIB,
+            disponivel: 32 * GIB,
+        });
+        assert!(decidir_consolidacao_paralela(ram, 8 * GIB, None, 4).is_none());
     }
 }

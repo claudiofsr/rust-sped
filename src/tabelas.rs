@@ -85,6 +85,25 @@ pub enum MesesDoAno {
     Dezembro = 12,
 }
 
+impl MesesDoAno {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Janeiro => "Janeiro",
+            Self::Fevereiro => "Fevereiro",
+            Self::Marco => "Março",
+            Self::Abril => "Abril",
+            Self::Maio => "Maio",
+            Self::Junho => "Junho",
+            Self::Julho => "Julho",
+            Self::Agosto => "Agosto",
+            Self::Setembro => "Setembro",
+            Self::Outubro => "Outubro",
+            Self::Novembro => "Novembro",
+            Self::Dezembro => "Dezembro",
+        }
+    }
+}
+
 impl FromStr for MesesDoAno {
     type Err = EFDError;
 
@@ -156,6 +175,15 @@ pub enum IndicadorDeOrigem {
     Importacao = 1,
 }
 
+impl IndicadorDeOrigem {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MercadoInterno => "Operação no Mercado Interno",
+            Self::Importacao => "Operação de Importação",
+        }
+    }
+}
+
 impl FromStr for IndicadorDeOrigem {
     type Err = EFDError;
 
@@ -184,7 +212,7 @@ impl TryFrom<u16> for IndicadorDeOrigem {
 
 impl fmt::Display for IndicadorDeOrigem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.serialize(f)
+        f.write_str(self.as_str())
     }
 }
 
@@ -577,6 +605,23 @@ impl TipoDoItem {
         }
     }
 
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MercadoriaParaRevenda => "Mercadoria para Revenda",
+            Self::MateriaPrima => "Matéria-Prima",
+            Self::Embalagem => "Embalagem",
+            Self::ProdutoEmProcesso => "Produto em Processo",
+            Self::ProdutoAcabado => "Produto Acabado",
+            Self::Subproduto => "Subproduto",
+            Self::ProdutoIntermediario => "Produto Intermediário",
+            Self::MaterialDeUsoEConsumo => "Material de Uso e Consumo",
+            Self::AtivoImobilizado => "Ativo Imobilizado",
+            Self::Servicos => "Serviços",
+            Self::OutrosInsumos => "Outros insumos",
+            Self::Outras => "Outras",
+        }
+    }
+
     /// Retorna a descrição formatada com o código (ex: "09 - Serviços")
     pub fn descricao_com_codigo(&self) -> String {
         // Como 'self' é o próprio enum, ele sempre tem valor.
@@ -611,7 +656,7 @@ impl FromStr for TipoDoItem {
 // Implementação do Display usando o Serializer do Serde para exibir a descrição
 impl fmt::Display for TipoDoItem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.serialize(f)
+        f.write_str(self.as_str())
     }
 }
 

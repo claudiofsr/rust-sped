@@ -16,7 +16,7 @@ use crate::{
 };
 
 const NUM_DE_ESTABELECIMENTOS: usize = 1;
-const LIMITE_LINHAS: usize = 100_000; // Só ativa 2ª camada se houver > N documentos
+const LIMITE_LINHAS: usize = 2_048; // Só ativa 2ª camada se houver > N documentos
 
 /*
 O Padrão Adapter

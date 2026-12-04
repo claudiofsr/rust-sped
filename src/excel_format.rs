@@ -1,6 +1,6 @@
 use crate::{EFDResult, FORMAT_REGEX_SET};
 use csv::StringRecord;
-use rust_xlsxwriter::{Color, DocProperties, ExcelDateTime, Format, FormatAlign};
+use rust_xlsxwriter::{Color, DocProperties, ExcelDateTime, Format, FormatAlign, Worksheet};
 use serde::{Deserialize, Serialize};
 use serde_aux::prelude::serde_introspect;
 use std::collections::HashMap;
@@ -51,6 +51,17 @@ pub trait ExcelExtension {
     /// Trait para registros que decidem seu estilo visual (Cores de linha).
     fn row_style(&self) -> RowStyle {
         RowStyle::Default
+    }
+
+    /// Escrita direta por coluna na planilha, evitando lookups de cabeçalho no Serde.
+    /// Retorna `Ok(true)` quando escrita diretamente, ou `Ok(false)` para usar `worksheet.serialize`.
+    fn escrever_linha_excel(
+        &self,
+        _worksheet: &mut Worksheet,
+        _row: u32,
+        _buf: &mut String,
+    ) -> EFDResult<bool> {
+        Ok(false)
     }
 }
 

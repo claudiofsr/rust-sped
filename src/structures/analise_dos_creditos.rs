@@ -651,47 +651,6 @@ pub fn obter_chaves_valores(linha: &DocsFiscais) -> (Chaves, Valores) {
     (chaves, valores)
 }
 
-#[allow(dead_code)]
-fn distribuir_creditos_rateados(
-    linhas: &[DocsFiscais],
-    base_creditos: &mut HashMap<Chaves, Valores>,
-) {
-    // Transmitir cod_credito (crédito com informação de rateio) para base_creditos.
-    // Distribuir valores de Creditos rateados nas colunas correspondentes: Trib, NTrib e Exportação.
-
-    for linha in linhas
-        .iter()
-        .filter(|&linha| linha.tipo_de_operacao == Some(TipoDeOperacao::Detalhamento))
-    {
-        let chaves = Chaves {
-            //path: linha.arquivo_efd.to_compact_string(),
-            cnpj_base: linha.get_cnpj_base(),
-            ano: linha.ano,
-            trimestre: linha.trimestre,
-            mes: linha.mes,
-            tipo_de_operacao: Some(TipoDeOperacao::Entrada), // atualizar valor: Entrada
-            tipo_de_credito: linha.tipo_de_credito,
-            cst: linha.cst,
-            cfop: linha.cfop, // None
-            aliq_pis: linha.aliq_pis,
-            aliq_cofins: linha.aliq_cofins,
-            natureza_bc: linha.natureza_bc,
-        };
-
-        // usar base_creditos.get_mut(&chaves) para obter uma referência mutável do valor associado à chave.
-
-        //println!("chaves: {chaves:#?}");
-        //println!("cod_credito: {:?} ({:?})", linha.cod_credito, linha.cod_credito.map(|c| c.to_u16()));
-        if let Some(valores) = base_creditos.get_mut(&chaves) {
-            //println!("valores: {valores:#?}\n");
-            valores.distribuir_conforme_rateio(linha.cod_credito, linha.valor_bc);
-        }
-        //println!("### --- ###");
-    }
-
-    //std::process::exit(0);
-}
-
 /// Distribuir valores de Ajustes rateados nas colunas correspondentes: Trib, NTrib e Exportação.
 fn distribuir_ajustes_rateados(linhas: &[DocsFiscais]) -> HashMap<Chaves, Valores> {
     consolidar_registros(

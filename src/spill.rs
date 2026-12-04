@@ -16,11 +16,7 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    thread,
+    time::Instant,
 };
 
 use chrono::{Datelike, NaiveDate};
@@ -41,31 +37,12 @@ use crate::{
         },
         consolidacao_cst::{AcumuladoCST, Keys, Values, acumular_cst, finalizar_cst},
     },
+    sysmem::{
+        PlanejamentoParalelo, criar_pool_rayon, formatar_bytes, orcamento_utilizavel,
+        planejar_paralelismo, processar_arquivos_em_paralelo, tamanho_do_arquivo,
+    },
     write_xlsx, write_xlsx_com_progresso,
 };
-
-const KIB: u64 = 1024;
-const MIB: u64 = 1024 * KIB;
-pub(crate) const GIB: u64 = 1024 * MIB;
-
-fn formatar_bytes(bytes: u64) -> String {
-    if bytes >= GIB {
-        format!("{:.2} GiB", bytes as f64 / GIB as f64)
-    } else if bytes >= MIB {
-        format!("{:.2} MiB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.1} KiB", bytes as f64 / KIB as f64)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-/// Fração do orçamento de RAM usada no planejamento (sobra para SO e Excel).
-const SAFETY_MARGIN: f64 = 0.85;
-
-fn orcamento_ram(config: &AppConfig) -> u64 {
-    (config.max_ram_bytes as f64 * SAFETY_MARGIN) as u64
-}
 
 // ============================================================================
 // Formato dos checkpoints
@@ -73,7 +50,7 @@ fn orcamento_ram(config: &AppConfig) -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CabecalhoShard {
-    cnpj_base: u32,
+    cnpj_base: String,
     ano: i32,
     mes: u32,
     /// Nº de documentos fiscais extraídos ANTES do filtro de saída (0 = ignorado).
@@ -128,10 +105,6 @@ fn invalid_data<E: std::error::Error + Send + Sync + 'static>(e: E) -> io::Error
 
 fn com_caminho(e: io::Error, path: &Path) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
-}
-
-fn tamanho_do_arquivo(path: &Path) -> u64 {
-    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 /// Nome-base estável do checkpoint: `<nome do arquivo>-<8 hex do hash do caminho>`.
@@ -200,48 +173,8 @@ fn limpar_spill(dir: &Path) -> io::Result<()> {
 }
 
 // ============================================================================
-// Planejamento
+// Planejamento delegado a crate::sysmem (90% RAM + pool CPU completo)
 // ============================================================================
-
-/// Nº de arquivos analisados em paralelo: cada um pode usar ~ tamanho x `mem_factor`
-/// de RAM; nada fica retido depois (tudo vai para o disco).
-pub(crate) fn planejar_workers(config: &AppConfig, files: &[PathBuf]) -> usize {
-    let maior = files
-        .iter()
-        .map(|p| tamanho_do_arquivo(p))
-        .max()
-        .unwrap_or(0);
-    let pico = (maior as f64 * config.mem_factor.max(1.0)) as u64;
-    let orcamento = orcamento_ram(config);
-
-    log::debug!(
-        "RAM: orçamento utilizável {}; pico estimado do maior arquivo {}.",
-        formatar_bytes(orcamento),
-        formatar_bytes(pico)
-    );
-
-    let por_ram = match orcamento.checked_div(pico) {
-        None => usize::MAX, // pico == 0: sem limite de RAM
-        Some(0) => {
-            // orcamento / pico == 0 significa exatamente pico > orcamento
-            log::warn!(
-                "Pico estimado de um arquivo ({}) excede o orçamento ({}): \
-                 processando um arquivo por vez. Ajuste --mem-factor ou --jobs.",
-                formatar_bytes(pico),
-                formatar_bytes(orcamento)
-            );
-            1
-        }
-        Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
-    };
-
-    config
-        .jobs
-        .unwrap_or_else(|| thread::available_parallelism().map_or(1, |n| n.get()))
-        .max(1)
-        .min(por_ram)
-        .min(files.len().max(1))
-}
 
 // ============================================================================
 // MAP: um arquivo
@@ -311,7 +244,7 @@ fn processar_arquivo(
     }
 
     let cab = CabecalhoShard {
-        cnpj_base: info.cnpj_base,
+        cnpj_base: info.cnpj_base.to_string(),
         ano: info.periodo_de_apuracao.year(),
         mes: info.periodo_de_apuracao.month(),
         documentos,
@@ -332,46 +265,27 @@ fn mapear(
     config: &AppConfig,
     spill_dir: &Path,
     files: &[PathBuf],
-    workers: usize,
+    planejamento: PlanejamentoParalelo,
 ) -> EFDResult<()> {
     let total = files.len();
-
-    // Barras de progresso por arquivo IDÊNTICAS às do modo normal (criadas por
-    // `analyze_one_file` neste MultiProgress), sem limite de quantidade de arquivos.
     let multi = MultiProgress::new();
+    let pool = criar_pool_rayon(planejamento.threads_pool, "streaming")?;
 
-    let proximo = AtomicUsize::new(0);
-    let abortar = AtomicBool::new(false);
-    let primeiro_erro: Mutex<Option<EFDError>> = Mutex::new(None);
-
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while !abortar.load(Ordering::Relaxed) {
-                    let index = proximo.fetch_add(1, Ordering::Relaxed);
-                    let Some(arquivo) = files.get(index) else {
-                        break;
-                    };
-
-                    match processar_arquivo(config, spill_dir, &multi, arquivo, index, total) {
-                        Ok(()) => {}
-                        Err(error) => {
-                            abortar.store(true, Ordering::Relaxed);
-                            primeiro_erro
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .get_or_insert(error);
-                        }
-                    }
-                }
-            });
-        }
-    });
-
-    primeiro_erro
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner())
-        .map_or(Ok(()), Err)
+    let inicio = Instant::now();
+    processar_arquivos_em_paralelo(
+        files,
+        &pool,
+        planejamento.arquivos_simultaneos,
+        |index, arquivo| processar_arquivo(config, spill_dir, &multi, arquivo, index, total),
+    )?;
+    log::debug!(
+        "MAP streaming: {} arquivos, {} simultâneo(s), {} threads Rayon, {:?}.",
+        files.len(),
+        planejamento.arquivos_simultaneos,
+        planejamento.threads_pool,
+        inicio.elapsed()
+    );
+    Ok(())
 }
 
 // ============================================================================
@@ -464,7 +378,7 @@ fn concatenar_csv_global(destino: &Path, itens: &[&ItemShard]) -> EFDResult<()> 
 /// Estimativa HEURÍSTICA: RAM ~ tamanho dos .agg (JSON) x fator. O JSON repete
 /// nomes de campos e grava decimais como texto (maior que a RAM por chave), mas
 /// `finalizar_*` cria vários mapas derivados e tabelas de texto. Calibre no 1º lote.
-const AGG_RAM_FACTOR: f64 = 4.0;
+const AGG_RAM_FACTOR: f64 = 6.0;
 
 /// Funde os checkpoints de `itens` (já na ordem global), finaliza a consolidação
 /// e escreve Excel em `dir_saida`. O texto enviado a `write` reproduz o do modo
@@ -543,7 +457,7 @@ fn consolidar_itens(
 fn cabe_no_orcamento_global(config: &AppConfig, itens: &[&ItemShard]) -> bool {
     let bytes_agg: u64 = itens.iter().map(|i| tamanho_do_arquivo(&i.agg)).sum();
     let estimado = (bytes_agg as f64 * AGG_RAM_FACTOR) as u64;
-    let orcamento = orcamento_ram(config);
+    let orcamento = orcamento_utilizavel(config);
 
     log::debug!(
         "Consolidação global: {} checkpoints ({} em disco); RAM estimada {}; \
@@ -574,7 +488,7 @@ fn consolidar_por_cnpj(
     write: &mut dyn Write,
 ) -> EFDResult<()> {
     // 1. Agrupar temporários por CNPJ base (lê só a 1a linha de cada .agg).
-    let mut grupos: BTreeMap<u32, Vec<ItemShard>> = BTreeMap::new();
+    let mut grupos: BTreeMap<String, Vec<ItemShard>> = BTreeMap::new();
 
     for (index, arquivo) in files.iter().enumerate() {
         let paths = caminhos_do_shard(spill_dir, arquivo);
@@ -585,12 +499,15 @@ fn consolidar_por_cnpj(
         if cab.documentos == 0 {
             continue;
         }
-        grupos.entry(cab.cnpj_base).or_default().push(ItemShard {
-            index,
-            cab,
-            agg: paths.agg,
-            csv: paths.csv,
-        });
+        grupos
+            .entry(cab.cnpj_base.clone())
+            .or_default()
+            .push(ItemShard {
+                index,
+                cab,
+                agg: paths.agg,
+                csv: paths.csv,
+            });
     }
 
     // Mesma ordem do modo global: (cnpj, ano, mês), estável pela ordem dos arquivos.
@@ -607,9 +524,9 @@ fn consolidar_por_cnpj(
     } else {
         // 2b. Fallback por falta de RAM: um CNPJ por vez (O(chaves de um CNPJ)).
         for (cnpj, itens) in &grupos {
-            writeln!(write, "CNPJ base {cnpj:08}: {} arquivos\n", itens.len())?;
+            writeln!(write, "CNPJ base {cnpj}: {} arquivos\n", itens.len())?;
             let refs: Vec<&ItemShard> = itens.iter().collect();
-            let dir_cnpj = config.output_dir.join(format!("{cnpj:08}"));
+            let dir_cnpj = config.output_dir.join(cnpj);
             consolidar_itens(config, &refs, &dir_cnpj, write)?;
         }
     }
@@ -642,18 +559,20 @@ pub(crate) fn executar_streaming(config: &AppConfig, write: &mut dyn Write) -> E
     limpar_spill(&spill_dir)?;
 
     let files: &[PathBuf] = &config.all_files;
-    let workers = planejar_workers(config, files);
+    let planejamento = planejar_paralelismo(config, files);
 
     // Mesmo texto inicial do modo normal (lista dos arquivos selecionados).
     print_arquivos_selecionados(files, write)?;
 
     log::debug!(
-        "Modo streaming: {} arquivos, {workers} em paralelo. Spill: {}",
+        "Modo streaming: {} arquivos, {} simultâneo(s), {} threads Rayon. Spill: {}",
         files.len(),
+        planejamento.arquivos_simultaneos,
+        planejamento.threads_pool,
         spill_dir.display()
     );
 
-    mapear(config, &spill_dir, files, workers)?;
+    mapear(config, &spill_dir, files, planejamento)?;
     consolidar_por_cnpj(config, &spill_dir, files, write)
 }
 
@@ -666,6 +585,7 @@ pub(crate) fn executar_streaming(config: &AppConfig, write: &mut dyn Write) -> E
 #[cfg(test)]
 mod tests_spill {
     use super::*;
+    use crate::sysmem::{GIB, KIB, MIB};
     use crate::{
         CodigoSituacaoTributaria, TipoDeOperacao,
         structures::{
@@ -837,6 +757,55 @@ mod tests_spill {
     }
 
     #[test]
+    fn planejamento_usa_limite_de_90_por_cento_da_ram() {
+        assert_eq!(crate::sysmem::FRACAO_MAX_RAM_DISPONIVEL, 0.90);
+        assert_eq!(AGG_RAM_FACTOR, 6.0);
+
+        let mut arquivo = tempfile::NamedTempFile::new().unwrap();
+        arquivo.write_all(&[b'x'; 100]).unwrap();
+        arquivo.flush().unwrap();
+        let files = vec![arquivo.path().to_path_buf()];
+        let config = AppConfig {
+            max_ram_bytes: 100,
+            mem_factor: 10.0,
+            jobs: Some(4),
+            ..Default::default()
+        };
+        let plan = planejar_paralelismo(&config, &files);
+        assert_eq!(plan.arquivos_simultaneos, 1);
+        assert_eq!(plan.threads_pool, 4);
+    }
+
+    #[test]
+    fn pool_global_preserva_paralelismo_interno_com_um_arquivo() {
+        let arquivo = tempfile::NamedTempFile::new().unwrap();
+        let files = vec![arquivo.path().to_path_buf()];
+        let config = AppConfig {
+            max_ram_bytes: crate::sysmem::GIB,
+            mem_factor: 1.0,
+            jobs: Some(4),
+            ..Default::default()
+        };
+
+        let plan = planejar_paralelismo(&config, &files);
+        assert_eq!(plan.arquivos_simultaneos, 1);
+        assert_eq!(plan.threads_pool, 4);
+    }
+
+    #[test]
+    fn cabecalho_shard_preserva_raiz_cnpj_alfanumerica() {
+        let cabecalho = CabecalhoShard {
+            cnpj_base: "12ABC345".into(),
+            ano: 2026,
+            mes: 7,
+            documentos: 1,
+        };
+        let json = serde_json::to_string(&cabecalho).unwrap();
+        let restaurado: CabecalhoShard = serde_json::from_str(&json).unwrap();
+        assert_eq!(restaurado.cnpj_base, "12ABC345");
+    }
+
+    #[test]
     fn formatar_bytes_escolhe_unidade_adequada() {
         assert_eq!(formatar_bytes(512), "512 B");
         assert_eq!(formatar_bytes(2 * KIB), "2.0 KiB");
@@ -853,7 +822,7 @@ mod tests_spill {
         let item = ItemShard {
             index: 0,
             cab: CabecalhoShard {
-                cnpj_base: 12345678,
+                cnpj_base: "12345678".into(),
                 ano: 2024,
                 mes: 1,
                 documentos: 1,

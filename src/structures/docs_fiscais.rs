@@ -1,22 +1,23 @@
-use chrono::NaiveDate;
-use claudiofsr_lib::{CFOP_VENDA_DE_IMOBILIZADO, OUTRAS_RECEITAS_REGEX, StrExtension, match_cast};
+use chrono::{Datelike, NaiveDate};
+use claudiofsr_lib::{CFOP_VENDA_DE_IMOBILIZADO, OUTRAS_RECEITAS_REGEX, StrExtension};
 use compact_str::CompactString;
+use csv::StringRecord;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use rust_decimal_macros::dec;
-use rust_xlsxwriter::serialize_option_datetime_to_excel;
+use rust_xlsxwriter::{ExcelDateTime, Worksheet, serialize_option_datetime_to_excel};
 use serde::{Deserialize, Serialize, Serializer};
-use std::sync::Arc;
+use std::{fmt::Write as _, sync::Arc};
 use struct_iterable::Iterable;
 
 use crate::{
-    CodigoDoCredito, CodigoSituacaoTributaria, ExcelExtension, FloatExt, GrupoDeContas,
+    CodigoDoCredito, CodigoSituacaoTributaria, EFDError, EFDResult, ExcelExtension,
     IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, TAMANHO_CHAVE, TipoDeCredito,
-    TipoDeOperacao, TipoDeRateio, TipoDoItem,
+    TipoDeOperacao, TipoDoItem,
 };
 
 #[derive(Debug, Clone)]
 pub struct Informacoes {
-    pub cnpj_base: u32,
+    pub cnpj_base: Arc<str>,
     pub periodo_de_apuracao: NaiveDate,
     pub messages: String,
     pub all_docs: Vec<DocsFiscais>,
@@ -235,7 +236,17 @@ pub struct DocsFiscais {
     pub valor_icms: Option<Decimal>,
 }
 
-impl ExcelExtension for DocsFiscais {}
+impl ExcelExtension for DocsFiscais {
+    fn escrever_linha_excel(
+        &self,
+        worksheet: &mut Worksheet,
+        row: u32,
+        buf: &mut String,
+    ) -> EFDResult<bool> {
+        self.escrever_linha_excel_direta(worksheet, row, buf)?;
+        Ok(true)
+    }
+}
 
 /// Helper function to serialize Option<Decimal> as f64 (Excel Number)
 pub fn serialize_option_decimal<S>(
@@ -247,7 +258,11 @@ where
 {
     match value {
         Some(d) => {
-            let float_val = d.to_f64().unwrap_or_default();
+            let float_val = d.to_f64().ok_or_else(|| {
+                <S::Error as serde::ser::Error>::custom(
+                    "Decimal fora do intervalo numérico do Excel",
+                )
+            })?;
             serializer.serialize_f64(float_val)
         }
         None => serializer.serialize_none(),
@@ -305,23 +320,30 @@ where
         .serialize(serializer) // Serializa o Option resultante (Some ou None)
 }
 
-trait PrintOptionDecimal {
-    /// Utilizado em arquivos CSV
-    fn to_some_string(&self) -> Option<String>;
+/// Formata `Decimal` preservando zero (`0.0`) e toda a precisão decimal no CSV.
+fn formatar_decimal_csv(decimal: Decimal, buf: &mut String) {
+    buf.clear();
+    let _ = write!(buf, "{}", decimal.normalize());
+    if !buf.contains('.') {
+        buf.push_str(".0");
+    }
 }
 
-impl PrintOptionDecimal for Option<Decimal> {
-    fn to_some_string(&self) -> Option<String> {
-        self.map(|decimal| {
-            let float_64 = decimal.to_f64()?;
-
-            if float_64.fract().eh_zero() {
-                Some(format!("{float_64:.1}"))
-            } else {
-                Some(float_64.to_string())
-            }
-        })
-        .unwrap_or_default()
+/// Formata CNPJ alfanumérico sem converter letras ou alterar a raiz.
+/// Para CNPJ numérico, preserva a função de formatação já usada pelo projeto.
+fn formatar_cnpj(valor: &str) -> String {
+    if valor.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+        let normalizado = valor.to_ascii_uppercase();
+        format!(
+            "{}.{}.{}/{}-{}",
+            &normalizado[0..2],
+            &normalizado[2..5],
+            &normalizado[5..8],
+            &normalizado[8..12],
+            &normalizado[12..14]
+        )
+    } else {
+        valor.format_cnpj()
     }
 }
 
@@ -330,32 +352,217 @@ impl DocsFiscais {
         self.registro.chars().next().unwrap_or('?')
     }
 
+    /// Preenche `record` com os 42 campos CSV de `DocsFiscais` reutilizando `buf`,
+    /// eliminando reflection (`Iterable`) e centenas de milhões de alocações no heap.
+    pub fn preencher_registro_csv(&self, record: &mut StringRecord, buf: &mut String) {
+        record.clear();
+
+        #[inline]
+        fn push_display<T: std::fmt::Display>(
+            record: &mut StringRecord,
+            buf: &mut String,
+            opt: Option<T>,
+        ) {
+            match opt {
+                Some(v) => {
+                    buf.clear();
+                    let _ = write!(buf, "{v}");
+                    record.push_field(buf.as_str());
+                }
+                None => record.push_field(""),
+            }
+        }
+
+        #[inline]
+        fn push_decimal(record: &mut StringRecord, buf: &mut String, opt: Option<Decimal>) {
+            match opt {
+                Some(decimal) => {
+                    formatar_decimal_csv(decimal, buf);
+                    record.push_field(buf.as_str());
+                }
+                None => record.push_field(""),
+            }
+        }
+
+        push_display(record, buf, Some(self.linhas));
+        record.push_field(&self.arquivo_efd);
+        push_display(record, buf, self.num_linha_efd);
+        record.push_field(&self.estabelecimento_cnpj);
+        record.push_field(&self.estabelecimento_nome);
+        push_display(record, buf, self.periodo_de_apuracao);
+        push_display(record, buf, self.ano);
+        push_display(record, buf, self.trimestre);
+        push_display(record, buf, self.mes.map(|m| m as u8));
+        push_display(record, buf, self.tipo_de_operacao.map(|t| t as u8));
+        push_display(record, buf, self.indicador_de_origem.map(|i| i as u8));
+        push_display(record, buf, self.cod_credito.map(|c| c.to_u16()));
+        push_display(record, buf, self.tipo_de_credito.map(|t| t as u8));
+        record.push_field(&self.registro);
+        push_display(record, buf, self.cst.map(|c| c as u16));
+        push_display(record, buf, self.cfop);
+        push_display(record, buf, self.natureza_bc.map(|n| n as u16));
+        record.push_field(&self.participante_cnpj);
+        record.push_field(&self.participante_cpf);
+        record.push_field(&self.participante_nome);
+        push_display(record, buf, self.num_doc);
+        record.push_field(&self.chave_doc);
+        record.push_field(&self.modelo_doc_fiscal);
+        push_display(record, buf, self.num_item);
+        match self.tipo_item {
+            Some(tipo) => {
+                buf.clear();
+                let _ = write!(buf, "{:02} - {}", tipo as u8, tipo);
+                record.push_field(buf.as_str());
+            }
+            None => record.push_field(""),
+        }
+        record.push_field(&self.descr_item);
+        record.push_field(&self.cod_ncm);
+        record.push_field(&self.nat_operacao);
+        record.push_field(&self.complementar);
+        record.push_field(&self.nome_da_conta);
+        push_display(record, buf, self.data_emissao);
+        push_display(record, buf, self.data_entrada);
+        push_decimal(record, buf, self.valor_item);
+        push_decimal(record, buf, self.valor_bc);
+        push_decimal(record, buf, self.aliq_pis);
+        push_decimal(record, buf, self.aliq_cofins);
+        push_decimal(record, buf, self.valor_pis);
+        push_decimal(record, buf, self.valor_cofins);
+        push_decimal(record, buf, self.valor_iss);
+        push_decimal(record, buf, self.valor_bc_icms);
+        push_decimal(record, buf, self.aliq_icms);
+        push_decimal(record, buf, self.valor_icms);
+    }
+
+    /// Escreve os 42 campos diretamente na planilha por índice de coluna (sem Serde HashMap).
+    pub fn escrever_linha_excel_direta(
+        &self,
+        worksheet: &mut Worksheet,
+        row: u32,
+        buf: &mut String,
+    ) -> EFDResult<()> {
+        #[inline]
+        fn escrever_data(
+            worksheet: &mut Worksheet,
+            row: u32,
+            col: u16,
+            data_opt: Option<NaiveDate>,
+        ) -> EFDResult<()> {
+            if let Some(d) = data_opt {
+                let ano = u16::try_from(d.year()).map_err(|_| {
+                    EFDError::Other(format!("Ano fora do intervalo do Excel: {}", d.year()))
+                })?;
+                let dt = ExcelDateTime::from_ymd(ano, d.month() as u8, d.day() as u8)?;
+                worksheet.write_datetime(row, col, &dt)?;
+            }
+            Ok(())
+        }
+
+        #[inline]
+        fn escrever_decimal(
+            worksheet: &mut Worksheet,
+            row: u32,
+            col: u16,
+            val_opt: Option<Decimal>,
+        ) -> EFDResult<()> {
+            if let Some(d) = val_opt {
+                let float_val = d.to_f64().ok_or_else(|| {
+                    EFDError::Other("Decimal fora do intervalo numérico do Excel".into())
+                })?;
+                worksheet.write_number(row, col, float_val)?;
+            }
+            Ok(())
+        }
+
+        worksheet.write_number(row, 0, self.linhas as f64)?;
+        worksheet.write_string(row, 1, &*self.arquivo_efd)?;
+        if let Some(v) = self.num_linha_efd {
+            worksheet.write_number(row, 2, v as f64)?;
+        }
+        worksheet.write_string(row, 3, &*self.estabelecimento_cnpj)?;
+        worksheet.write_string(row, 4, &*self.estabelecimento_nome)?;
+        escrever_data(worksheet, row, 5, self.periodo_de_apuracao)?;
+        if let Some(v) = self.ano {
+            worksheet.write_number(row, 6, f64::from(v))?;
+        }
+        if let Some(v) = self.trimestre {
+            worksheet.write_number(row, 7, f64::from(v))?;
+        }
+        if let Some(m) = self.mes {
+            worksheet.write_string(row, 8, m.as_str())?;
+        }
+        if let Some(t) = self.tipo_de_operacao {
+            worksheet.write_string(row, 9, t.as_str())?;
+        }
+        if let Some(ind) = self.indicador_de_origem {
+            worksheet.write_string(row, 10, ind.as_str())?;
+        }
+        if let Some(c) = self.cod_credito {
+            worksheet.write_number(row, 11, f64::from(c.to_u16()))?;
+        }
+        if let Some(t) = self.tipo_de_credito {
+            buf.clear();
+            let _ = write!(buf, "{:02} - {}", t as u16, t);
+            worksheet.write_string(row, 12, buf.as_str())?;
+        }
+        worksheet.write_string(row, 13, &*self.registro)?;
+        if let Some(cst) = self.cst.filter(|c| (1..100).contains(&c.code())) {
+            buf.clear();
+            let _ = write!(buf, "{:02} - {}", cst.code(), cst);
+            worksheet.write_string(row, 14, buf.as_str())?;
+        }
+        if let Some(v) = self.cfop {
+            worksheet.write_number(row, 15, f64::from(v))?;
+        }
+        if let Some(nat) = self.natureza_bc {
+            buf.clear();
+            if nat.code() <= 18 {
+                let _ = write!(buf, "{:02} - {}", nat.code(), nat);
+            } else {
+                let _ = write!(buf, "{nat}");
+            }
+            worksheet.write_string(row, 16, buf.as_str())?;
+        }
+        worksheet.write_string(row, 17, &*self.participante_cnpj)?;
+        worksheet.write_string(row, 18, &*self.participante_cpf)?;
+        worksheet.write_string(row, 19, &*self.participante_nome)?;
+        if let Some(v) = self.num_doc {
+            worksheet.write_number(row, 20, v as f64)?;
+        }
+        worksheet.write_string(row, 21, &*self.chave_doc)?;
+        worksheet.write_string(row, 22, &*self.modelo_doc_fiscal)?;
+        if let Some(v) = self.num_item {
+            worksheet.write_number(row, 23, f64::from(v))?;
+        }
+        if let Some(t) = self.tipo_item {
+            worksheet.write_string(row, 24, t.as_str())?;
+        }
+        worksheet.write_string(row, 25, &*self.descr_item)?;
+        worksheet.write_string(row, 26, &*self.cod_ncm)?;
+        worksheet.write_string(row, 27, &*self.nat_operacao)?;
+        worksheet.write_string(row, 28, &*self.complementar)?;
+        worksheet.write_string(row, 29, &*self.nome_da_conta)?;
+        escrever_data(worksheet, row, 30, self.data_emissao)?;
+        escrever_data(worksheet, row, 31, self.data_entrada)?;
+        escrever_decimal(worksheet, row, 32, self.valor_item)?;
+        escrever_decimal(worksheet, row, 33, self.valor_bc)?;
+        escrever_decimal(worksheet, row, 34, self.aliq_pis)?;
+        escrever_decimal(worksheet, row, 35, self.aliq_cofins)?;
+        escrever_decimal(worksheet, row, 36, self.valor_pis)?;
+        escrever_decimal(worksheet, row, 37, self.valor_cofins)?;
+        escrever_decimal(worksheet, row, 38, self.valor_iss)?;
+        escrever_decimal(worksheet, row, 39, self.valor_bc_icms)?;
+        escrever_decimal(worksheet, row, 40, self.aliq_icms)?;
+        escrever_decimal(worksheet, row, 41, self.valor_icms)?;
+        Ok(())
+    }
+
     pub fn get_values(&self) -> Vec<String> {
-        self.iter()
-            .map(|(_field, value)| {
-                match_cast!( value {
-                    val as Option<u16> => { val.as_ref().map(|s| s.to_string()) },
-                    val as Option<u32> => { val.as_ref().map(|s| s.to_string()) },
-                    val as Option<i32> => { val.as_ref().map(|s| s.to_string()) },
-                    val as Option<usize> => { val.as_ref().map(|s| s.to_string()) },
-                    val as Option<Decimal> => { val.to_some_string() },
-                    val as Option<NaiveDate> => { val.as_ref().map(|s| s.to_string()) },
-                    val as Option<GrupoDeContas> => { val.as_ref().map(|&cod| cod.code().to_string()) },
-                    val as Option<CodigoDoCredito> => { val.as_ref().map(|&cod| cod.to_u16().to_string()) },
-                    val as Option<CodigoSituacaoTributaria> => { val.as_ref().map(|&cst| (cst as u16).to_string()) },
-                    val as Option<IndicadorDeOrigem> => { val.as_ref().map(|&indicador| (indicador as u8).to_string()) },
-                    val as Option<TipoDeOperacao> => { val.as_ref().map(|&tipo| (tipo as u8).to_string()) },
-                    val as Option<TipoDeCredito> => { val.as_ref().map(|&tipo| (tipo as u8).to_string()) },
-                    val as Option<TipoDoItem> => { val.as_ref().map(|&tipo| tipo.descricao_com_codigo()) },
-                    val as Option<MesesDoAno> => { val.as_ref().map(|&mes| (mes as u8).to_string()) },
-                    val as Option<NaturezaBaseCalculo> => { val.as_ref().map(|&nat| (nat as u16).to_string()) },
-                    val as Option<TipoDeRateio> => { val.as_ref().map(|&tipo| (tipo as u8).to_string()) },
-                    val as usize => { Some(val.to_string()) },
-                    val as Arc<str> => { Some(val.to_string()) },
-                    val as String => { Some(val.to_string()) },
-                }).unwrap_or_default()
-            })
-            .collect()
+        let mut record = StringRecord::new();
+        let mut buf = String::with_capacity(64);
+        self.preencher_registro_csv(&mut record, &mut buf);
+        record.iter().map(str::to_string).collect()
     }
 
     /// Retorna o CNPJ Base (10 primeiros dígitos com formatação).
@@ -467,13 +674,13 @@ impl DocsFiscais {
             &mut self.estabelecimento_cnpj,
             14,
             |c| c.is_ascii_alphanumeric(),
-            |s| s.format_cnpj(),
+            formatar_cnpj,
         );
         format_if_needed(
             &mut self.participante_cnpj,
             14,
             |c| c.is_ascii_alphanumeric(),
-            |s| s.format_cnpj(),
+            formatar_cnpj,
         );
         format_if_needed(
             &mut self.participante_cpf,
@@ -551,5 +758,110 @@ mod docs_fiscais_new_tests {
             "01-2345-67.890.123/4567-89-01-234-567.890.123-456.789.012-3"
         );
         // assert_eq!(colunas.verificacao_chave.as_ref(), "Válida");
+    }
+}
+
+#[cfg(test)]
+mod tests_csv_safety {
+    use super::{formatar_cnpj, formatar_decimal_csv};
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn formata_cnpj_alfanumerico_sem_trocar_os_caracteres() {
+        assert_eq!(formatar_cnpj("12ABC34501DE35"), "12.ABC.345/01DE-35");
+        assert_eq!(formatar_cnpj("12abc34501de35"), "12.ABC.345/01DE-35");
+        assert_eq!(formatar_cnpj("12345678000195"), "12.345.678/0001-95");
+    }
+
+    #[test]
+    fn csv_decimal_preserva_zero_e_precisao() {
+        let mut buf = String::new();
+        formatar_decimal_csv(Decimal::ZERO, &mut buf);
+        assert_eq!(buf, "0.0");
+
+        let valor = "12345678901234567890.1234".parse::<Decimal>().unwrap();
+        formatar_decimal_csv(valor, &mut buf);
+        assert_eq!(buf, "12345678901234567890.1234");
+    }
+}
+
+#[cfg(test)]
+mod tests_csv_literal {
+    use super::DocsFiscais;
+    use crate::ExcelExtension;
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
+    use std::sync::Arc;
+
+    #[test]
+    fn preserva_textos_ficticios_e_valores_decimais_sem_perda() {
+        let doc = DocsFiscais {
+            estabelecimento_nome: Arc::from("EMPRESA FICTICIA DE TESTE"),
+            participante_nome: Arc::from("@PARTICIPANTE FICTICIO"),
+            descr_item: Arc::from("+ITEM FICTICIO"),
+            complementar: Arc::from("=OBSERVACAO FICTICIA"),
+            nome_da_conta: Arc::from("-CONTA FICTICIA"),
+            valor_item: Some(dec!(105.00)),
+            valor_iss: Some(Decimal::ZERO),
+            valor_pis: Some(dec!(1.234567890123456789)),
+            ..Default::default()
+        };
+
+        let cabecalho = DocsFiscais::header_record();
+        let valores = doc.get_values();
+        let casos = [
+            ("Nome do Contribuinte", "EMPRESA FICTICIA DE TESTE"),
+            ("Nome do Participante", "@PARTICIPANTE FICTICIO"),
+            ("Descrição do Item", "+ITEM FICTICIO"),
+            (
+                "Informação Complementar do Documento Fiscal",
+                "=OBSERVACAO FICTICIA",
+            ),
+            ("Escrituração Contábil: Nome da Conta", "-CONTA FICTICIA"),
+            ("Valor Total do Item", "105.0"),
+            ("Valor de ISS", "0.0"),
+            ("Valor de PIS/PASEP", "1.234567890123456789"),
+        ];
+
+        for (coluna, esperado) in casos {
+            let indice = cabecalho
+                .iter()
+                .position(|nome| nome == coluna)
+                .unwrap_or_else(|| panic!("coluna ausente: {coluna}"));
+            assert_eq!(valores[indice], esperado, "coluna {coluna}");
+        }
+    }
+
+    #[test]
+    fn preencher_registro_csv_cobre_todas_as_42_colunas_do_cabecalho() {
+        let doc = DocsFiscais {
+            linhas: 2,
+            arquivo_efd: Arc::from("teste.txt"),
+            num_linha_efd: Some(10),
+            estabelecimento_cnpj: Arc::from("00.000.000/0001-91"),
+            estabelecimento_nome: Arc::from("EMPRESA FICTICIA"),
+            periodo_de_apuracao: chrono::NaiveDate::from_ymd_opt(2024, 5, 1),
+            ano: Some(2024),
+            trimestre: Some(2),
+            mes: Some(crate::MesesDoAno::Maio),
+            tipo_de_operacao: Some(crate::TipoDeOperacao::Entrada),
+            indicador_de_origem: Some(crate::IndicadorDeOrigem::MercadoInterno),
+            tipo_de_credito: Some(crate::TipoDeCredito::AliquotaBasica),
+            registro: Arc::from("C170"),
+            cst: Some(crate::CodigoSituacaoTributaria::CredVincExclRecTribMI),
+            cfop: Some(1102),
+            natureza_bc: Some(crate::NaturezaBaseCalculo::AquisicaoBensRevenda),
+            tipo_item: Some(crate::TipoDoItem::MercadoriaParaRevenda),
+            valor_item: Some(dec!(100.50)),
+            ..Default::default()
+        };
+
+        let mut record = csv::StringRecord::new();
+        let mut buf = String::new();
+        doc.preencher_registro_csv(&mut record, &mut buf);
+        assert_eq!(record.len(), DocsFiscais::header_record().len());
+        assert_eq!(&record[8], "5");
+        assert_eq!(&record[24], "00 - Mercadoria para Revenda");
+        assert_eq!(&record[32], "100.5");
     }
 }

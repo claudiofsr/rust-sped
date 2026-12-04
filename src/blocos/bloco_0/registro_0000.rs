@@ -200,6 +200,29 @@ mod registro_0000_tests {
     }
 
     #[test]
+    fn aceita_cnpj_alfanumerico_com_dv_oficial() {
+        // Vetor oficial SERPRO: 12.ABC.345/01DE-35.
+        let fields = fields_with_cnpj("12.abc.345/01de-35");
+        let registro = Registro0000::parse_reg(Path::new("teste_0000.txt"), 10, &fields)
+            .expect("CNPJ alfanumérico oficial deve ser aceito");
+
+        assert_eq!(registro.cnpj.as_ref(), "12ABC34501DE35");
+        assert_eq!(registro.get_cnpj_base().as_ref(), "12ABC345");
+    }
+
+    #[test]
+    fn rejeita_dv_invalido_no_cnpj_alfanumerico() {
+        let fields = fields_with_cnpj("12ABC34501DE34");
+        let error = Registro0000::parse_reg(Path::new("teste_0000.txt"), 11, &fields)
+            .expect_err("CNPJ alfanumérico com DV incorreto deve ser rejeitado");
+
+        assert!(matches!(
+            error.flatten(),
+            EFDError::InvalidCNPJ { campo_nome, .. } if campo_nome == "CNPJ"
+        ));
+    }
+
+    #[test]
     fn preserva_cnpj_obrigatorio_no_registro_0000() {
         // Valor fictício: o teste verifica formato e preservação, não existência cadastral.
         let cnpj = "00000000000000";

@@ -163,14 +163,16 @@ fn celulas_de_cada_tipo_sao_medidas_pelo_que_o_excel_exibe() {
     ));
     assert!(aprox(medir_campo(FormatKey::Center, &Some(0_usize)), 1.0));
 
-    // Nulos e zero (em `serialize_decimal`) não ocupam espaço.
+    // None não ocupa espaço; zero é um valor fiscal explícito e deve ser medido.
+    // Zero é um valor fiscal explícito: deve ocupar a largura numérica de 0.
     assert!(aprox(
         medir_campo(FormatKey::Value, &ComOptDecimal(None)),
         0.0
     ));
+    // Zero usa o mesmo formato numérico que o Excel exibirá na célula.
     assert!(aprox(
         medir_campo(FormatKey::Value, &ComDecimal(Decimal::ZERO)),
-        0.0
+        largura_numero(0.0, FormatKey::Value)
     ));
     assert!(aprox(medir_campo(FormatKey::Default, &None::<String>), 0.0));
 

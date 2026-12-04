@@ -11,7 +11,7 @@ use indicatif::{MultiProgress, ProgressBar};
 use rayon::prelude::*;
 use std::{
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, ErrorKind, Read},
     path::Path,
     sync::Arc,
 };
@@ -98,10 +98,7 @@ pub fn analyze_one_file(
         all_messages.push('\n');
     }
 
-    let cnpj_base = context
-        .estabelecimento_cnpj_base
-        .parse::<u32>()
-        .map_loc(|e| EFDError::ParseIntError(e, context.estabelecimento_cnpj_base.to_string()))?;
+    let cnpj_base = Arc::clone(&context.estabelecimento_cnpj_base);
 
     // Return the aggregated results.
     Ok(Informacoes {
@@ -116,6 +113,109 @@ pub fn analyze_one_file(
 ///
 /// Padrão "Hybrid Iterator" (Sequencial para o Header -> Paralelo para o Body),
 /// que é a forma mais eficiente de processar arquivos lineares onde o início dita o contexto.
+/// Tamanho alvo de cada bloco de linhas lido para distribuição via Rayon (~1 MiB).
+const CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Lê o arquivo em blocos contíguos de linhas completas, interrompendo no registro `|9999|`.
+/// Evita milhões de alocações individuais de `Vec<u8>` e reduz a contenção em `par_bridge()`.
+struct ChunkReader<'a> {
+    reader: BufReader<File>,
+    path: &'a Path,
+    next_line: usize,
+    stopped: bool,
+}
+
+/// Varre `chunk` com `memchr` (via `.position()`) para contar linhas e detectar `|9999|`.
+fn analisar_chunk_ate_9999(chunk: &[u8]) -> (Option<usize>, usize) {
+    let mut pos = 0usize;
+    let mut linhas = 0usize;
+
+    while pos < chunk.len() {
+        let fim_linha = match chunk[pos..].iter().position(|&b| b == NEWLINE_BYTE) {
+            Some(rel) => pos + rel + 1,
+            None => chunk.len(),
+        };
+        linhas += 1;
+
+        if chunk[pos..fim_linha]
+            .trim_ascii_start()
+            .starts_with(b"|9999|")
+        {
+            return (Some(fim_linha), linhas);
+        }
+        pos = fim_linha;
+    }
+
+    (None, linhas)
+}
+
+impl Iterator for ChunkReader<'_> {
+    type Item = EFDResult<(usize, Vec<u8>)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.stopped {
+            return None;
+        }
+
+        let start_line = self.next_line;
+        let mut chunk = vec![0u8; CHUNK_BYTES];
+        let mut filled = 0usize;
+
+        while filled < CHUNK_BYTES {
+            match self.reader.read(&mut chunk[filled..]) {
+                Ok(0) => {
+                    self.stopped = true;
+                    break;
+                }
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.stopped = true;
+                    return Some(
+                        Err(EFDError::InOutDetalhado {
+                            source: e,
+                            path: self.path.to_path_buf(),
+                            line_number: start_line,
+                        })
+                        .loc(),
+                    );
+                }
+            }
+        }
+        chunk.truncate(filled);
+
+        // Completa a linha que cruzou a fronteira de 1 MiB.
+        if !self.stopped
+            && filled > 0
+            && chunk.last() != Some(&NEWLINE_BYTE)
+            && let Err(e) = self.reader.read_until(NEWLINE_BYTE, &mut chunk)
+        {
+            self.stopped = true;
+            return Some(
+                Err(EFDError::InOutDetalhado {
+                    source: e,
+                    path: self.path.to_path_buf(),
+                    line_number: start_line,
+                })
+                .loc(),
+            );
+        }
+
+        if chunk.is_empty() {
+            return None;
+        }
+
+        let (corte_9999, linhas_validas) = analisar_chunk_ate_9999(&chunk);
+        if let Some(corte) = corte_9999 {
+            chunk.truncate(corte);
+            self.stopped = true;
+        }
+
+        self.next_line += linhas_validas;
+        Some(Ok((start_line, chunk)))
+    }
+}
+
 pub fn read_and_parse_file(
     path: &Path,
     multiprogressbar: &MultiProgress,
@@ -128,173 +228,119 @@ pub fn read_and_parse_file(
     })?;
 
     let file_number = index + 1;
-    let (progressbar, number_of_lines) = initialize_progressbar(multiprogressbar, index, path)?;
+    let (progressbar, _number_of_lines) = initialize_progressbar(multiprogressbar, index, path)?;
 
-    // Define a frequência de atualização da barra de progresso (ex: a cada 1%)
-    let delta: u64 = (number_of_lines / 100).max(1);
+    let mut reader = BufReader::with_capacity(BUFFER_CAPACITY, file);
 
-    // Converte u64 para usize de forma segura uma única vez
-    let delta_usize: usize = delta.try_into()?;
+    // 1. HEADER SEQUENCIAL até encontrar o Registro 0000
+    let (mut sped_file, next_line) =
+        parse_header_sequentially(&mut reader, path, &progressbar, file_number, total)?;
 
-    // 1. ITERADOR SEQUENCIAL INICIAL
-    let mut lines_iter = BufReader::with_capacity(BUFFER_CAPACITY, file)
-        .split(NEWLINE_BYTE)
-        .enumerate();
+    // 2. PROCESSAMENTO PARALELO EM BLOCOS DE ~1 MiB
+    let chunk_reader = ChunkReader {
+        reader,
+        path,
+        next_line,
+        stopped: false,
+    };
 
-    // 2. CHAMADA DA FUNÇÃO EXTERNA (HEADER SEQUENCIAL)
-    // Passamos &mut lines_iter para manter o estado do cursor.
-    let mut sped_file =
-        parse_header_sequentially(&mut lines_iter, path, &progressbar, file_number, total)?;
-
-    // 3. PROCESSAMENTO PARALELO DO RESTANTE
-    // O lines_iter agora começa exatamente da linha APÓS o 0000.
-    let parallel_results = lines_iter
-        // OTIMIZAÇÃO: Interrompe o iterador sequencial ANTES do paralelismo
-        // scan(estado_inicial, closure with two arguments)
-        .scan(false, |parar_proxima_iteracao, (idx, line_result)| {
-            // Se a flag foi ativada na iteração anterior, mata o iterador AQUI.
-            // Isso evita que qualquer byte da assinatura digital passe adiante.
-            if *parar_proxima_iteracao {
-                return None; // Para o iterador imediatamente
-            }
-
-            // .map_loc() é "lazy" [a closure só será executada se houver um erro de leitura]
-            // path.to_path_buf() só será chamado se line_result for Err.
-            let line_result = line_result.map_loc(|e| EFDError::InOutDetalhado {
-                source: e,
-                path: path.to_path_buf(),
-                line_number: idx + 1,
-            });
-
-            // Verificamos o fim do arquivo aproveitando que o Result já está na mão
-            if let Ok(ref bytes) = line_result {
-                // Checagem ultra-rápida sem alocação (6 bytes na Stack)
-                // Após Registro9999, consta na EFD a assinatura digital binária.
-                if bytes.starts_with(b"|9999|") {
-                    *parar_proxima_iteracao = true;
-                }
-            }
-
-            Some((idx, line_result))
-        })
-        .par_bridge() // Transforma o iterador serial em paralelo. O Rayon agora só recebe linhas válidas até o |9999|
+    let parallel_results = chunk_reader
+        .par_bridge()
         .try_fold(
-            // O "estado inicial" de cada thread é uma tupla: (O arquivo, O buffer de linha e do registro)
             || (SpedFile::new(), String::with_capacity(1024), [0u8; 4]),
-            |state, (idx, line_result)| -> EFDResult<(SpedFile, String, [u8; 4])> {
+            |state, chunk_result| -> EFDResult<(SpedFile, String, [u8; 4])> {
                 let (mut acc, mut line_buf, mut reg_buf) = state;
-                let line_number = idx + 1;
+                let (start_line, chunk) = chunk_result?;
+                let mut linhas_processadas: u64 = 0;
 
-                // O erro já foi envelopado no scan, aqui apenas propagamos com ?
-                let line_bytes = line_result?;
-
-                // Trim ASCII whitespace from both ends of the byte slice.
-                let trimmed = line_bytes.trim_ascii();
-
-                if !trimmed.is_empty() {
-                    // Decode bytes to string, handling potential encoding issues.
-                    // Reutiliza a String (Isso economiza MUITA memória)
-                    get_string_utf8(trimmed, &mut line_buf, line_number, path)?;
-
-                    // Faz o parse (CPU intensivo)
-                    if let Some(record) =
-                        parse_sped_fields(path, line_number, &line_buf, &mut reg_buf)?
-                    {
-                        acc.add_record(record);
+                for (offset, line_bytes) in
+                    chunk.split_inclusive(|&b| b == NEWLINE_BYTE).enumerate()
+                {
+                    let line_number = start_line + offset;
+                    linhas_processadas += 1;
+                    let trimmed = line_bytes.trim_ascii();
+                    if !trimmed.is_empty() {
+                        get_string_utf8(trimmed, &mut line_buf, line_number, path)?;
+                        if let Some(record) =
+                            parse_sped_fields(path, line_number, &line_buf, &mut reg_buf)?
+                        {
+                            acc.add_record(record);
+                        }
                     }
                 }
 
-                // Incrementar ProgressoBar
-                if line_number.is_multiple_of(delta_usize) {
-                    progressbar.inc(delta);
-                }
-
-                // Retorna a tupla para a próxima iteração da mesma thread
+                progressbar.inc(linhas_processadas);
                 Ok((acc, line_buf, reg_buf))
             },
         )
-        // REDUCER: Funde os resultados das threads
         .try_reduce(
-            || (SpedFile::new(), String::new(), [0u8; 4]), // Identidade para a redução
+            || (SpedFile::new(), String::new(), [0u8; 4]),
             |mut main_tuple, thread_tuple| {
-                // Unimos apenas os SpedFiles, o buffer da thread pode ser descartado
                 main_tuple.0.merge(thread_tuple.0);
                 Ok(main_tuple)
             },
         )?;
 
-    // 4. MERGE FINAL: Unir o Header (sequencial) com o Body (paralelo)
+    // 3. MERGE FINAL: Unir o Header (sequencial) com o Body (paralelo)
     sped_file.merge(parallel_results.0);
 
     progressbar.finish();
     Ok(sped_file)
 }
 
-/// Processa o início do arquivo sequencialmente até encontrar o Registro 0000.
-///
-/// Retorna um `SpedFile` contendo os registros iniciais encontrados.
-/// O iterador `lines_iter` é passado por referência mutável para que o cursor
-/// permaneça na posição correta após o `break`.
-fn parse_header_sequentially<I>(
-    lines_iter: &mut I,
+/// Processa o início do arquivo sequencialmente até encontrar o Registro 0000,
+/// devolvendo o `SpedFile` parcial e o número da próxima linha (1-based).
+fn parse_header_sequentially(
+    reader: &mut BufReader<File>,
     path: &Path,
     progressbar: &ProgressBar,
     file_number: usize,
     total: usize,
-) -> EFDResult<SpedFile>
-where
-    I: Iterator<Item = (usize, std::io::Result<Vec<u8>>)>,
-{
+) -> EFDResult<(SpedFile, usize)> {
     let mut sped_file = SpedFile::new();
-
-    // ========================================================================
-    // ALOCAÇÕES ÚNICAS (SCRATCHPADS)
-    // Inicializados fora do loop para evitar alocações repetitivas na Heap/Stack.
-    // ========================================================================
+    let mut bytes_buf = Vec::with_capacity(1024);
     let mut line_buf = String::with_capacity(1024);
-    let mut reg_buf = [0u8; 4]; // Buffer fixo para normalização de registros (ex: c100 -> C100)
+    let mut reg_buf = [0u8; 4];
+    let mut line_number: usize = 0;
 
-    for (idx, line_result) in lines_iter.by_ref() {
-        let line_number = idx + 1;
+    loop {
+        bytes_buf.clear();
+        let n = reader
+            .read_until(NEWLINE_BYTE, &mut bytes_buf)
+            .map_loc(|e| EFDError::InOut {
+                source: e,
+                path: path.to_path_buf(),
+            })?;
+        if n == 0 {
+            break;
+        }
+        line_number += 1;
 
-        // .map_loc() é lazy e só processa o erro se ele ocorrer
-        let bytes = line_result.map_loc(|e| EFDError::InOut {
-            source: e,
-            path: path.to_path_buf(),
-        })?;
-
-        // Trim ASCII whitespace (rápido, sem alocação)
-        let trimmed = bytes.trim_ascii();
-
+        let trimmed = bytes_buf.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
 
-        // 1. Decodifica os bytes para a String (Reutiliza a memória de line_buf)
         get_string_utf8(trimmed, &mut line_buf, line_number, path)?;
 
-        // 2. Faz o parse usando os buffers reutilizáveis
-        // O vetor de campos (fields) será criado localmente dentro desta função,
-        // o que é seguro e performático.
         if let Some(record) = parse_sped_fields(path, line_number, &line_buf, &mut reg_buf)? {
-            // Lógica específica para identificar o Registro 0000 (Início da EFD)
-            if let SpedRecord::Bloco0(boxed_bloco) = &record {
-                // Desreferencia o Box para acessar o Enum Bloco0
-                if let Bloco0::R0000(reg_0000) = boxed_bloco.as_ref() {
-                    // Atualiza a descrição da barra de progresso com os dados do arquivo
-                    update_progressbar_header(progressbar, reg_0000, file_number, total);
-
-                    sped_file.add_record(record);
-                    break; // Interrompe o processamento sequencial após encontrar o 0000
-                }
+            let eh_0000 = matches!(
+                &record,
+                SpedRecord::Bloco0(boxed_bloco) if matches!(boxed_bloco.as_ref(), Bloco0::R0000(_))
+            );
+            if let SpedRecord::Bloco0(boxed_bloco) = &record
+                && let Bloco0::R0000(reg_0000) = boxed_bloco.as_ref()
+            {
+                update_progressbar_header(progressbar, reg_0000, file_number, total);
             }
-
-            // Adiciona registros que porventura venham antes do 0000
             sped_file.add_record(record);
+            if eh_0000 {
+                break;
+            }
         }
     }
 
-    Ok(sped_file)
+    Ok((sped_file, line_number + 1))
 }
 
 /// Initializes and configures an `indicatif::ProgressBar` for a given file.
@@ -409,3 +455,49 @@ pub fn get_string_utf8(
 #[cfg(test)]
 #[path = "tests/analyze_one_tests.rs"]
 mod analyze_one_tests;
+
+#[cfg(test)]
+mod tests_chunk_reader {
+    use super::*;
+    use crate::create_a_temp_file;
+    use indicatif::ProgressDrawTarget;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn read_and_parse_file_multichunk_preserva_linhas_e_corta_em_9999() -> EFDResult<()> {
+        // Gera conteúdo > CHUNK_BYTES (1 MiB) para exercitar múltiplos chunks sem quebra de linha final.
+        let mut conteudo = String::from(
+            "|0000|003|1||8A131222555502D2CD834A204E6666E4BFF8B99A1|01012018|31012018|EMPRESA FICTICIA|12345678000195|SP|3550308||00|0|
+             |C001|0|
+             |C010|12345678000195|1|
+",
+        );
+        let padrao =
+            "|C100|0|1|PART1|55|00|001|100||15012018|15012018|100,00|0|||100,00|9||0|||||||0|0|0|0|
+";
+        let repeticoes = (CHUNK_BYTES / padrao.len()) + 50;
+        for _ in 0..repeticoes {
+            conteudo.push_str(padrao);
+        }
+        let linha_9999_esperada = 4 + repeticoes;
+        let _ = writeln!(conteudo, "|9999|{linha_9999_esperada}|");
+        conteudo.push_str(
+            "ASSINATURA_BINARIA_APOS_9999
+|C100|0|1|PART1|55|00|001|999||15012018|15012018|999,00|0|||999,00|9||0|||||||0|0|0|0|",
+        );
+
+        let tmp = create_a_temp_file(&conteudo, false)?;
+        let multi = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
+        let mut sped = read_and_parse_file(tmp.path(), &multi, 0, 1)?;
+        sped.sort_records_by_line_number();
+
+        let c100s = sped.obter_lista_registros::<crate::RegistroC100>("C100");
+        assert_eq!(c100s.len(), repeticoes);
+        assert_eq!(c100s[0].line_number, 4);
+        assert_eq!(c100s[repeticoes - 1].line_number, 3 + repeticoes);
+
+        let r9999 = sped.obter_registro::<crate::Registro9999>("9999")?;
+        assert_eq!(r9999.line_number, linha_9999_esperada);
+        Ok(())
+    }
+}

@@ -385,61 +385,6 @@ impl SpedContext {
             .collect()
     }
 
-    /// Consolidar nomes mais frequentes (Estilo Funcional).
-    ///
-    /// Identifica o nome mais comum para um determinado prefixo (Base do CNPJ ou CPF).
-    /// Retorna um HashMap onde a chave é a Base (String) e o valor é o Nome Original (Arc<str>).
-    #[allow(dead_code)]
-    fn consolidar_nomes_mais_frequentes_sequencial(
-        source: &BTreeMap<Arc<str>, Arc<str>>,
-        slice_len: usize,
-    ) -> HashMap<String, Arc<str>> {
-        source
-            .iter()
-            // 1. Filtragem inicial: descarta chaves curtas ou nomes vazios
-            //    Isso é o "Fail Fast" no pipeline.
-            .filter(|(doc, name)| doc.is_char_boundary(slice_len) && !name.trim().is_empty())
-            // 2. Agregação (Reduce/Fold): Constrói o mapa de frequências
-            //    Map<Base, Map<NomeNormalizado, (Contagem, NomeOriginal)>>
-            .fold(
-                HashMap::new(),
-                |mut acc: HashMap<String, BTreeMap<String, (u32, Arc<str>)>>, (doc, name)| {
-                    // Alocação necessária: A chave do mapa deve ser dona dos seus dados (String),
-                    // pois não podemos referenciar um slice de um Arc<str> armazenado em outro lugar.
-                    let base = doc[0..slice_len].to_string();
-
-                    // Normalização para agrupar "EMPRESA X" e "Empresa X"
-                    let nome_norm = name.trim().to_uppercase();
-
-                    acc.entry(base)
-                        .or_default() // Cria um BTreeMap vazio se não existir
-                        .entry(nome_norm) // BTreeMap ordena por esta chave (String)
-                        .and_modify(|(count, _)| *count += 1)
-                        .or_insert_with(|| (1, name.clone())); // Clone barato do Arc (ponteiro)
-
-                    acc
-                },
-            )
-            // 3. Seleção do Vencedor: Transforma o acumulador no resultado final
-            .into_iter()
-            .filter_map(|(base, counts_map)| {
-                // counts_map.into_values() consome o mapa interno retornando os valores
-                // Para cada base, pega o nome com maior contagem
-                counts_map
-                    .into_values()
-                    // Encontra a tupla com maior contagem (retorna Option)
-                    // Determinismo garantido:
-                    // Como a iteração do BTreeMap é ordenada (alfabética),
-                    // em caso de empate de contagem, o max_by_key pegará consistentemente
-                    // o último em ordem alfabética.
-                    .max_by_key(|(count, _)| *count)
-                    // Se encontrou (Some), mapeia para o formato final (Base, NomeOriginal)
-                    // Se não encontrou (None), o filter_map descarta esta entrada silenciosamente.
-                    .map(|(_, original_arc_name)| (base, original_arc_name))
-            })
-            .collect()
-    }
-
     /// Tenta obter o nome pelo CNPJ completo, ou cai para o fallback do CNPJ Base mais frequente.
     pub fn obter_nome_por_cnpj(&self, cnpj: &str) -> Option<Arc<str>> {
         // 1. Tenta match exato (O(log n) no BTreeMap)

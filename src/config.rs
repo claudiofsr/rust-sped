@@ -73,7 +73,7 @@ pub struct AppConfig {
     /// Fator de expansão memória/arquivo usado nas estimativas (`--mem-factor`).
     pub mem_factor: f64,
 
-    /// Máximo de arquivos analisados simultaneamente (`--jobs`).
+    /// Limite de workers paralelos nos modos global, streaming e --keys (`--jobs`).
     pub jobs: Option<usize>,
 }
 

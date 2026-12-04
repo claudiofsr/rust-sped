@@ -336,7 +336,9 @@ where
     let delta: usize = (num_lines / 100).max(1) as usize;
     let delta_u64: u64 = delta.try_into()?;
 
-    // Functional traversal of lines to stream and style row contents
+    let mut row_buf = String::with_capacity(128);
+
+    // Escrita direta por coluna quando implementada (DocsFiscais), com fallback Serde.
     lines
         .iter()
         .enumerate()
@@ -344,10 +346,11 @@ where
             let row_idx = (idx + 1) as u32;
             let style = line.row_style();
 
-            // 1. Core serialization step
-            worksheet.serialize(line)?;
+            if !line.escrever_linha_excel(worksheet, row_idx, &mut row_buf)? {
+                worksheet.serialize(line)?;
+            }
 
-            // 2. Format row override styling only if different from normal (Optimization)
+            // Format row override styling only if different from normal (Optimization)
             if style != RowStyle::Default {
                 for (col_idx, f_key) in &col_configs {
                     if let Some(fmt) = registry.get_format(*f_key, style) {
@@ -1162,6 +1165,74 @@ mod tests_largura_serde {
         .enumerate()
         {
             let caminho = base.join(format!("teste_{i}.xlsx"));
+            write_xlsx(&caminho, std::slice::from_ref(&doc), &[], &[], modo)?;
+            assert!(caminho.is_file() && std::fs::metadata(&caminho)?.len() > 0);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn escrita_direta_docs_fiscais_funciona_com_todos_os_campos_em_todos_os_modos() -> EFDResult<()>
+    {
+        let base = std::env::temp_dir().join(format!("efd_xlsx_full_{}", std::process::id()));
+        std::fs::create_dir_all(&base)?;
+
+        let doc = DocsFiscais {
+            linhas: 2,
+            arquivo_efd: Arc::from("ficticio.txt"),
+            num_linha_efd: Some(42),
+            estabelecimento_cnpj: Arc::from("12.ABC.345/01DE-35"),
+            estabelecimento_nome: Arc::from("EMPRESA FICTICIA LTDA"),
+            periodo_de_apuracao: NaiveDate::from_ymd_opt(2024, 5, 1),
+            ano: Some(2024),
+            trimestre: Some(2),
+            mes: Some(MesesDoAno::Maio),
+            tipo_de_operacao: Some(TipoDeOperacao::Entrada),
+            indicador_de_origem: Some(crate::IndicadorDeOrigem::MercadoInterno),
+            cod_credito: Some("101".parse().unwrap()),
+            tipo_de_credito: Some(TipoDeCredito::AliquotaBasica),
+            registro: Arc::from("C170"),
+            cst: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+            cfop: Some(1102),
+            natureza_bc: Some(NaturezaBaseCalculo::AquisicaoBensRevenda),
+            participante_cnpj: Arc::from("00.000.000/0001-91"),
+            participante_cpf: Arc::from(""),
+            participante_nome: Arc::from("PARTICIPANTE FICTICIO"),
+            num_doc: Some(9876),
+            chave_doc: Arc::from("35-2405-00.000.000/0001-91-55-001-000.000.001-100.000.001-0"),
+            modelo_doc_fiscal: Arc::from("55 - Nota Fiscal Eletrônica: NF-e"),
+            num_item: Some(1),
+            tipo_item: Some(crate::TipoDoItem::MercadoriaParaRevenda),
+            descr_item: Arc::from("ITEM FICTICIO"),
+            cod_ncm: Arc::from("0123.45.67"),
+            nat_operacao: Arc::from("COMPRA PARA REVENDA"),
+            complementar: Arc::from("INFO FICTICIA"),
+            nome_da_conta: Arc::from("CONTA FICTICIA"),
+            data_emissao: NaiveDate::from_ymd_opt(2024, 5, 10),
+            data_entrada: NaiveDate::from_ymd_opt(2024, 5, 12),
+            valor_item: Some(dec!(1000.00)),
+            valor_bc: Some(dec!(1000.00)),
+            aliq_pis: Some(dec!(1.65)),
+            aliq_cofins: Some(dec!(7.60)),
+            valor_pis: Some(dec!(16.50)),
+            valor_cofins: Some(dec!(76.00)),
+            valor_iss: Some(rust_decimal::Decimal::ZERO),
+            valor_bc_icms: Some(dec!(1000.00)),
+            aliq_icms: Some(dec!(18.00)),
+            valor_icms: Some(dec!(180.00)),
+        };
+
+        for (i, modo) in [
+            ExcelMemoryMode::InMemory,
+            ExcelMemoryMode::LowMemory,
+            ExcelMemoryMode::ConstantMemory,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let caminho = base.join(format!("completo_{i}.xlsx"));
             write_xlsx(&caminho, std::slice::from_ref(&doc), &[], &[], modo)?;
             assert!(caminho.is_file() && std::fs::metadata(&caminho)?.len() > 0);
         }

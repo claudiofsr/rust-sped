@@ -1179,6 +1179,72 @@ pub trait ToCNPJ {
     ) -> EFDResult<Arc<str>>;
 }
 
+/// Normaliza o CNPJ sem descartar caracteres desconhecidos silenciosamente.
+/// Aceita apenas A-Z, a-z, 0-9 e os separadores usuais de apresentação.
+fn normalizar_cnpj(valor: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(14);
+    for byte in valor.bytes() {
+        match byte {
+            b'0'..=b'9' | b'A'..=b'Z' => bytes.push(byte),
+            b'a'..=b'z' => bytes.push(byte.to_ascii_uppercase()),
+            b'.' | b'/' | b'-' | b' ' | b'\t' => {}
+            _ => return None,
+        }
+    }
+
+    if bytes.len() != 14
+        || !bytes[..12].iter().all(u8::is_ascii_alphanumeric)
+        || !bytes[12..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+
+    // Os CNPJs numéricos mantêm o comportamento histórico desta biblioteca.
+    // Para o novo formato alfanumérico, aplicamos os dois DVs oficiais da RFB/SERPRO.
+    if bytes[..12].iter().any(u8::is_ascii_alphabetic) && !validar_dv_cnpj_alfanumerico(&bytes) {
+        return None;
+    }
+
+    String::from_utf8(bytes).ok()
+}
+
+/// Calcula um DV pelo módulo 11, usando o valor ASCII menos 48 e pesos 2..=9.
+/// A iteração da direita para a esquerda reproduz a distribuição oficial dos pesos.
+fn calcular_dv_cnpj_alfanumerico(base: &[u8]) -> Option<u8> {
+    let soma = base.iter().rev().zip((2_u32..=9).cycle()).try_fold(
+        0_u32,
+        |acumulado, (&caractere, peso)| {
+            let valor = match caractere {
+                b'0'..=b'9' | b'A'..=b'Z' => u32::from(caractere - b'0'),
+                _ => return None,
+            };
+            Some(acumulado + valor * peso)
+        },
+    )?;
+
+    let resto = soma % 11;
+    Some(if resto < 2 { 0 } else { (11 - resto) as u8 })
+}
+
+/// Confere os dois DVs numéricos do CNPJ alfanumérico.
+fn validar_dv_cnpj_alfanumerico(cnpj: &[u8]) -> bool {
+    if cnpj.len() != 14 || !cnpj[12..].iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+
+    let Some(dv1) = calcular_dv_cnpj_alfanumerico(&cnpj[..12]) else {
+        return false;
+    };
+    if cnpj[12] != b'0' + dv1 {
+        return false;
+    }
+
+    let mut base_com_dv = Vec::with_capacity(13);
+    base_com_dv.extend_from_slice(&cnpj[..12]);
+    base_com_dv.push(cnpj[12]);
+    calcular_dv_cnpj_alfanumerico(&base_com_dv).is_some_and(|dv2| cnpj[13] == b'0' + dv2)
+}
+
 impl<T: AsRef<str>> ToCNPJ for Option<T> {
     fn to_optional_cnpj(
         &self,
@@ -1189,29 +1255,19 @@ impl<T: AsRef<str>> ToCNPJ for Option<T> {
     ) -> EFDResult<Option<Arc<str>>> {
         self.as_ref()
             .map(|s| s.as_ref())
-            .filter(|s| !s.is_empty()) // Ignora se for apenas espaços
+            .filter(|s| !s.trim().is_empty())
             .map(|s| {
-                // 1. Filtragem funcional: mantém apenas A-Z e 0-9, converte para Uppercase
-                let cleaned: String = s
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .map(|c| c.to_ascii_uppercase())
-                    .collect();
-
-                // 2. Validação de tamanho (CNPJ deve ter exatamente 14 caracteres)
-                if cleaned.len() == 14 {
-                    Ok(Arc::from(cleaned))
-                } else {
-                    // 3. Emite erro específico caso o formato seja inválido
-                    Err(EFDError::InvalidCNPJ {
+                let cleaned = normalizar_cnpj(s)
+                    .map(Arc::<str>::from)
+                    .ok_or_else(|| EFDError::InvalidCNPJ {
                         arquivo: file_path.to_path_buf(),
                         linha_num: line_number,
                         registro: registro.to_string(),
                         campo_nome: field_name.to_string(),
-                        cnpj: s.to_string(), // Mostra o valor original que falhou
+                        cnpj: s.to_string(),
                     })
-                    .loc()
-                }
+                    .loc()?;
+                Ok(cleaned)
             })
             .transpose()
     }

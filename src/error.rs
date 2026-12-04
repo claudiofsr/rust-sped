@@ -406,13 +406,50 @@ impl From<Box<dyn Error + Send + Sync>> for EFDError {
     }
 }
 
-/// Função auxiliar para formatar a cadeia de erros
+/// Escapa caracteres de controle fornecidos por arquivos/caminhos antes de
+/// encaminhar mensagens ao terminal ou ao logger. CR, LF, ESC, TAB, NUL e os
+/// demais controles viram sequências visíveis, sem permitir quebra de linha injetada.
+fn escapar_controles_mensagem(mensagem: &str) -> String {
+    let mut segura = String::with_capacity(mensagem.len());
+    for caractere in mensagem.chars() {
+        if caractere.is_control() {
+            segura.push_str(&format!("\\u{{{:04X}}}", caractere as u32));
+        } else {
+            segura.push(caractere);
+        }
+    }
+    segura
+}
+
+/// Função auxiliar para formatar a cadeia de erros sem permitir controle do terminal.
 pub fn format_error(err: &EFDError) -> String {
-    match err {
+    let mensagem = match err {
         EFDError::Position { source, file, line } => {
-            // Formatação: Mensagem do Erro + Localização
             format!("{}\nLocal: {}:{}", source, file, line)
         }
         _ => err.to_string(),
+    };
+    escapar_controles_mensagem(&mensagem)
+}
+
+#[cfg(test)]
+mod tests_error_output {
+    use super::{EFDError, format_error};
+    use std::path::PathBuf;
+
+    #[test]
+    fn format_error_escapes_caracteres_de_controle() {
+        let erro = EFDError::InvalidCNPJ {
+            arquivo: PathBuf::from("teste.txt"),
+            linha_num: 1,
+            registro: "0000".into(),
+            campo_nome: "CNPJ".into(),
+            cnpj: "\u{001B}[31mCNPJ".into(),
+        };
+        let mensagem = format_error(&erro);
+        assert!(!mensagem.contains('\u{001B}'));
+        assert!(!mensagem.contains('\n'));
+        assert!(mensagem.contains("\\u{001B}"));
+        assert!(mensagem.contains("\\u{000A}"));
     }
 }

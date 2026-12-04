@@ -37,25 +37,17 @@ pub fn serialize_decimal<S>(value: &Decimal, serializer: S) -> Result<S::Ok, S::
 where
     S: Serializer,
 {
-    if value.is_zero() {
-        serializer.serialize_none()
-    } else {
-        let float_val = value.to_f64().unwrap_or_default();
-        serializer.serialize_f64(float_val)
-    }
+    let float_val = value.to_f64().ok_or_else(|| {
+        <S::Error as serde::ser::Error>::custom("Decimal fora do intervalo numérico do Excel")
+    })?;
+    serializer.serialize_f64(float_val)
 }
 
 /// Helper para exibir Decimal formatado em tabelas
 ///
 /// Ver em traits.rs fn despise_small_values
 pub fn display_decimal(valor: &Decimal) -> String {
-    // Se quiser manter o comportamento de ocultar zeros:
-    if valor.is_zero() {
-        String::new()
-    } else {
-        // Ajuste a formatação conforme sua necessidade (ex: 2 casas decimais)
-        valor.to_formatted_string(DECIMAL_VALOR)
-    }
+    valor.to_formatted_string(DECIMAL_VALOR)
 }
 
 pub fn display_mes(mes: &Option<MesesDoAno>) -> String {
@@ -179,4 +171,26 @@ pub fn setup_logging() {
             .is_test(true)
             .try_init();
     });
+}
+
+#[cfg(test)]
+mod tests_preservacao_zero {
+    use super::{display_decimal, serialize_decimal};
+    use rust_decimal::Decimal;
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    struct Valor(#[serde(serialize_with = "serialize_decimal")] Decimal);
+
+    #[test]
+    fn serializa_decimal_zero_como_numero() {
+        assert_eq!(serde_json::to_string(&Valor(Decimal::ZERO)).unwrap(), "0.0");
+    }
+
+    #[test]
+    fn exibe_decimal_zero_em_vez_de_ocultar_o_campo() {
+        let exibido = display_decimal(&Decimal::ZERO);
+        assert!(!exibido.is_empty());
+        assert!(exibido.contains('0'));
+    }
 }

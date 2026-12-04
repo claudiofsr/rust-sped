@@ -14,8 +14,8 @@
 //!   mesma regra de `should_keep_record` usada nos arquivos Excel/CSV;
 //! * as barras de progresso são desenhadas em stderr; em stdout vai somente o resumo;
 //! * funciona no modo padrão e no modo `--stream`: nos dois, cada arquivo EFD é
-//!   analisado e descartado, retendo apenas o conjunto de chaves. No `--stream`
-//!   o número de arquivos simultâneos respeita o orçamento de RAM;
+//!   analisado e descartado, retendo apenas o conjunto de chaves. Um único pool
+//!   Rayon compartilha `--jobs` e o orçamento de RAM entre arquivos e parser;
 //! * arquivos de chaves de execuções anteriores (`chaves.txt` e `chaves-*-parteNN.txt`)
 //!   são removidos antes de gravar, para que nunca sobrem arquivos antigos misturados.
 
@@ -24,15 +24,18 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    thread,
 };
 
 use indicatif::MultiProgress;
 
 use crate::{
-    AppConfig, DocsFiscais, EFDError, EFDResult, ResultExt, analyze_all::should_keep_record,
-    analyze_one_file, spill::planejar_workers,
+    AppConfig, DocsFiscais, EFDError, EFDResult, ResultExt,
+    analyze_all::should_keep_record,
+    analyze_one_file,
+    sysmem::{
+        PlanejamentoParalelo, criar_pool_rayon, planejar_paralelismo,
+        processar_arquivos_em_paralelo,
+    },
 };
 
 /// Nº de dígitos da chave de acesso de um documento fiscal eletrônico.
@@ -342,73 +345,48 @@ fn chaves_do_arquivo(
     Ok(extrair_chaves(&info.all_docs, config))
 }
 
-/// Nº de arquivos analisados simultaneamente no modo padrão.
-fn workers_padrao(config: &AppConfig) -> usize {
-    config
-        .jobs
-        .unwrap_or_else(|| thread::available_parallelism().map_or(1, |n| n.get()))
-        .max(1)
-        .min(config.all_files.len().max(1))
-}
-
-/// Analisa todos os arquivos com `workers` threads e une as chaves de todos eles.
-///
-/// Uma barra de progresso por arquivo é desenhada em stderr (stdout fica livre para o resumo).
-pub fn coletar_chaves(config: &AppConfig, workers: usize) -> EFDResult<BTreeSet<String>> {
+/// Coleta chaves com um único pool Rayon compartilhado entre arquivos e parser interno,
+/// limitando os arquivos simultâneos conforme o orçamento de 90% da RAM.
+pub fn coletar_chaves(
+    config: &AppConfig,
+    planejamento: PlanejamentoParalelo,
+) -> EFDResult<BTreeSet<String>> {
     let files = &config.all_files;
     let total = files.len();
-
     let multi = MultiProgress::new();
+    let pool = criar_pool_rayon(planejamento.threads_pool, "do modo --keys")?;
 
-    let proximo = AtomicUsize::new(0);
-    let abortar = AtomicBool::new(false);
+    let inicio = std::time::Instant::now();
+    let conjuntos = processar_arquivos_em_paralelo(
+        files,
+        &pool,
+        planejamento.arquivos_simultaneos,
+        |index, arquivo| chaves_do_arquivo(config, &multi, arquivo, index, total),
+    )?;
 
-    thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers.max(1))
-            .map(|_| {
-                scope.spawn(|| -> EFDResult<BTreeSet<String>> {
-                    let mut locais = BTreeSet::new();
+    let mut chaves = BTreeSet::new();
+    for mut parciais in conjuntos {
+        chaves.append(&mut parciais);
+    }
 
-                    while !abortar.load(Ordering::Relaxed) {
-                        let index = proximo.fetch_add(1, Ordering::Relaxed);
-                        let Some(arquivo) = files.get(index) else {
-                            break;
-                        };
-
-                        match chaves_do_arquivo(config, &multi, arquivo, index, total) {
-                            Ok(mut chaves) => locais.append(&mut chaves),
-                            Err(error) => {
-                                abortar.store(true, Ordering::Relaxed);
-                                return Err(error);
-                            }
-                        }
-                    }
-
-                    Ok(locais)
-                })
-            })
-            .collect();
-
-        let mut todas = BTreeSet::new();
-        for handle in handles {
-            let parciais = handle
-                .join()
-                .map_err(|_| EFDError::Other("thread de análise terminou com panic".into()))??;
-            todas.extend(parciais);
-        }
-        Ok(todas)
-    })
+    log::debug!(
+        "Extração de chaves: {} arquivos, {} simultâneo(s), {} threads Rayon, {:?}.",
+        total,
+        planejamento.arquivos_simultaneos,
+        planejamento.threads_pool,
+        inicio.elapsed()
+    );
+    Ok(chaves)
 }
 
-/// Chaves únicas de todos os arquivos de `config` (modo padrão ou `--stream`); nada é gravado.
+/// Chaves únicas de todos os arquivos; o orçamento de RAM (90%) e `--jobs` valem
+/// igualmente no modo padrão e no modo streaming.
 pub fn obter_chaves(config: &AppConfig) -> EFDResult<BTreeSet<String>> {
-    let workers = if config.stream {
-        planejar_workers(config, &config.all_files)
-    } else {
-        workers_padrao(config)
-    };
-
-    coletar_chaves(config, workers)
+    if config.all_files.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let planejamento = planejar_paralelismo(config, &config.all_files);
+    coletar_chaves(config, planejamento)
 }
 
 /// Escreve o resumo quando `--keys` gera o arquivo único `chaves.txt`.
@@ -543,3 +521,25 @@ mod tests_keys_modo_unico_e_padding {
 #[cfg(test)]
 #[path = "tests/keys_tests.rs"]
 mod keys_tests;
+
+#[cfg(test)]
+mod tests_keys_parallelism {
+    use super::coletar_chaves;
+    use crate::{AppConfig, sysmem::PlanejamentoParalelo};
+
+    #[test]
+    fn coletar_chaves_sem_arquivos_retorna_conjunto_vazio() {
+        // O conjunto vazio verifica a identidade da redução paralela.
+        let config = AppConfig {
+            all_files: Vec::new(),
+            jobs: Some(2),
+            ..Default::default()
+        };
+        let plan = PlanejamentoParalelo {
+            threads_pool: 2,
+            arquivos_simultaneos: 1,
+        };
+        let chaves = coletar_chaves(&config, plan).unwrap();
+        assert!(chaves.is_empty());
+    }
+}

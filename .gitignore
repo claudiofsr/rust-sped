@@ -8,4 +8,5 @@ efd_contribuicoes*
 *.txt
 *.zst
 .vscode
+benchmark.py
 fix*.py
