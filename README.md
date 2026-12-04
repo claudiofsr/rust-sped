@@ -126,24 +126,13 @@ Para calibrar o fator, divida o *Maximum resident set size* pelo tamanho do arqu
 
 - São aceitos 14 caracteres: 12 alfanuméricos seguidos de 2 dígitos verificadores numéricos.
 - Os separadores `.`, `/`, `-`, espaço e tabulação são removidos, e letras minúsculas são convertidas em maiúsculas.
-- Quando há letras, os dois dígitos verificadores são conferidos (módulo 11).
-- CNPJs somente numéricos têm o formato validado, mas **os dígitos verificadores não são conferidos**.
+- Os dois dígitos verificadores (módulo 11) são conferidos em CNPJs numéricos e alfanuméricos.
 
-A validação pela trait `ToCNPJ` é aplicada ao CNPJ do Registro 0000. Exemplo: `12.ABC.345/01DE-35`.
-
-### Testes relacionados
-
-| Teste | Arquivo | O que verifica |
-|---|---|---|
-| `aceita_cnpj_alfanumerico_com_dv_oficial` | `src/blocos/bloco_0/registro_0000.rs` | Aceitação, normalização e CNPJ base |
-| `rejeita_dv_invalido_no_cnpj_alfanumerico` | `src/blocos/bloco_0/registro_0000.rs` | Rejeição de dígito verificador incorreto |
-| `formata_cnpj_alfanumerico_sem_trocar_os_caracteres` | `src/structures/docs_fiscais.rs` | Formatação para exibição |
-| `cabecalho_shard_preserva_raiz_cnpj_alfanumerica` | `src/spill.rs` | Preservação da raiz no checkpoint |
-| `escrita_direta_docs_fiscais_funciona_com_todos_os_campos_em_todos_os_modos` | `src/excel_worksheets.rs` | Geração de Excel com dados que incluem CNPJ alfanumérico |
+A validação é aplicada ao CNPJ do Registro 0000. Exemplo: `12.ABC.345/01DE-35`.
+Os testes estão em `src/tests/cnpj_tests.rs`:
 
 ```console
-cargo test alfanumeric     # testes com "alfanumeric" no nome
-cargo test cnpj            # testes com "cnpj" no nome
+cargo test cnpj_tests
 ```
 
 ## Autocompletar

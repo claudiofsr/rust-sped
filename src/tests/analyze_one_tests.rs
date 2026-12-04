@@ -1,24 +1,10 @@
 use crate::{create_a_temp_file, setup_logging};
 
 use super::*;
-use glob::glob;
 use rust_decimal_macros::dec;
-use std::path::PathBuf;
-
-#[allow(dead_code)]
-fn get_efd_files() -> EFDResult<Vec<PathBuf>> {
-    let mut efd_files = Vec::new();
-    // O padrão "PISCOFINS_*.txt" irá corresponder a arquivos que começam com "PISCOFINS_" e terminam com ".txt"
-    // `glob` retorna um iterador de Results, onde cada Ok contém um PathBuf
-    for entry in glob("PISCOFINS_*.txt")? {
-        // Desembrulha o Result para cada caminho encontrado
-        efd_files.push(entry?);
-    }
-    Ok(efd_files)
-}
 
 const SPED_EFD: &str = "\
-    |0000|003|1||8A131222555502D2CD834A204E6666E4BFF8B99A1| 01012018 |31012018|EMPRESA Teste ABC|12345678901234|SP|3555338||00|0|\n\
+    |0000|003|1||8A131222555502D2CD834A204E6666E4BFF8B99A1| 01012018 |31012018|EMPRESA Teste ABC|12345678901230|SP|3555338||00|0|\n\
     |0001|0|\n\
     |0100|Fulano de Tal|12345678901|1SP123456|1122334455|12345|Avenida Sem Nome|51||Bairro|12345678901|0000000000|nome@email.com.br|3535222|\n\
     |0990|2297|\n\
@@ -47,58 +33,6 @@ const SPED_EFD: &str = "\
     |1500|042024|01||202|0,69|0|0,69|0|0|0|0,69|0||0|0|0|0,69|\n\
     |9999|10|\n\
     ";
-
-#[test]
-/// cargo test -- --show-output test_analyze_one_file_new
-fn test_analyze_one_file_new() -> EFDResult<()> {
-    setup_logging(); // Initialize logger for this test
-
-    let efd_files = get_efd_files()?;
-    println!("efd_files: {efd_files:#?}");
-
-    let path = if let Some(p) = efd_files.get(18) {
-        p
-    } else {
-        return Ok(());
-    };
-
-    // indicatif ProgressBar + rayon
-    let total: usize = efd_files.len();
-    let multiprogressbar: MultiProgress = MultiProgress::new();
-    let index = 0;
-
-    let informacaoes =
-        analyze_one_file(&multiprogressbar, path, index, total).map_loc(|error| {
-            // Aqui mapeamos o EFDError retornado por analyze_one_file
-            // para a nossa nova variante AnalyzeFileError
-            EFDError::AnalyzeFileError {
-                source: Box::new(error),
-                arquivo: path.clone(),
-            }
-        })?;
-
-    println!("cnpj_base: {}", informacaoes.cnpj_base);
-    println!("periodo_de_apuracao: {}", informacaoes.periodo_de_apuracao);
-    println!("mensagens: {}", informacaoes.messages);
-
-    let all_docs = informacaoes.all_docs;
-
-    all_docs
-        .iter()
-        .enumerate() // 1. Anexa o índice original a cada item: (index, doc)
-        //.filter(|(_, doc)| doc.registro.starts_with('M'))
-        .filter(|(_, doc)| doc.registro.eq_ignore_ascii_case("A170"))
-        //.filter(|(_, doc)| doc.aliq_cofins.is_some_and(|v| v > 0.0)) // 2. Filtra apenas os que atendem a condição
-        .take(20) // 3. Pega apenas os primeiros 10 resultados que passaram no filtro
-        .for_each(|(index, doc)| {
-            // 4. Executa a ação para cada item restante
-            println!("docs[{index}]: {doc:?}\n");
-        });
-
-    println!("all_docs.len(): {:?}", all_docs.len());
-
-    Ok(())
-}
 
 #[test]
 /// cargo test -- --show-output test_analyze_one_sped_file

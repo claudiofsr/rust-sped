@@ -3,18 +3,16 @@ use crate::{
     EFDResult, SpedFile, SpedRecordTrait, create_a_temp_file, get_string_utf8, read_and_parse_file,
     setup_logging,
 };
-use glob::glob;
 use indicatif::MultiProgress;
 use rust_decimal_macros::dec;
 use std::{
     fs::File,
     io::{BufRead, BufReader},
-    path::PathBuf,
 };
 
 const SPED_EFD: &str = "\
     XX lixo XX
-    |0000|003|1||8A131222555502D2CD834A204E6666E4BFF8B99A1| 01012018 |31012018|EMPRESA Teste ABC|12345678901234|SP|3555338||00|0|
+    |0000|003|1||8A131222555502D2CD834A204E6666E4BFF8B99A1| 01012018 |31012018|EMPRESA Teste ABC|12345678901230|SP|3555338||00|0|
     |0001|3|
     |0001|
     |0100|Fulano de Tal|12345678901|1SP123456|1122334455|12345|Avenida Sem Nome|51||Bairro|12345678901|0000000000|nome@email.com.br|3535222|
@@ -49,18 +47,6 @@ const SPED_EFD: &str = "\
     |POS_9999_A|Linha que deve ser ignorada|
     |POS_9999_B|Outra linha para ignorar|
     ";
-
-#[allow(dead_code)]
-fn get_efd_files() -> EFDResult<Vec<PathBuf>> {
-    let mut efd_files = Vec::new();
-    // O padrão "PISCOFINS_*.txt" irá corresponder a arquivos que começam com "PISCOFINS_" e terminam com ".txt"
-    // `glob` retorna um iterador de Results, onde cada Ok contém um PathBuf
-    for entry in glob("PISCOFINS_*.txt")? {
-        // Desembrulha o Result para cada caminho encontrado
-        efd_files.push(entry?);
-    }
-    Ok(efd_files)
-}
 
 #[test]
 /// cargo test -- --show-output parser_serial
@@ -160,9 +146,6 @@ fn parser_parallel() -> EFDResult<()> {
     let path = temp_file.path();
 
     //let file = File::open(path)?;
-    //let efd_files = get_efd_files()?;
-    //println!("efd_files: {efd_files:#?}");
-    //let path = &efd_files[15];
 
     let multiprogressbar: MultiProgress = MultiProgress::new();
     let index = 0;

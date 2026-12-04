@@ -12,7 +12,7 @@ use struct_iterable::Iterable;
 use crate::{
     CodigoDoCredito, CodigoSituacaoTributaria, EFDError, EFDResult, ExcelExtension,
     IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, TAMANHO_CHAVE, TipoDeCredito,
-    TipoDeOperacao, TipoDoItem,
+    TipoDeOperacao, TipoDoItem, cnpj::formatar_cnpj,
 };
 
 #[derive(Debug, Clone)]
@@ -326,24 +326,6 @@ fn formatar_decimal_csv(decimal: Decimal, buf: &mut String) {
     let _ = write!(buf, "{}", decimal.normalize());
     if !buf.contains('.') {
         buf.push_str(".0");
-    }
-}
-
-/// Formata CNPJ alfanumérico sem converter letras ou alterar a raiz.
-/// Para CNPJ numérico, preserva a função de formatação já usada pelo projeto.
-fn formatar_cnpj(valor: &str) -> String {
-    if valor.bytes().any(|byte| byte.is_ascii_alphabetic()) {
-        let normalizado = valor.to_ascii_uppercase();
-        format!(
-            "{}.{}.{}/{}-{}",
-            &normalizado[0..2],
-            &normalizado[2..5],
-            &normalizado[5..8],
-            &normalizado[8..12],
-            &normalizado[12..14]
-        )
-    } else {
-        valor.format_cnpj()
     }
 }
 
@@ -733,135 +715,13 @@ impl DocsFiscais {
 /// Run tests with:
 /// cargo test -- --show-output docs_fiscais_new_tests
 #[cfg(test)]
-mod docs_fiscais_new_tests {
-    use super::*;
-
-    #[test]
-    fn formatar_colunas() {
-        let mut colunas = DocsFiscais {
-            ..Default::default()
-        };
-        colunas.estabelecimento_cnpj = Arc::from("01234567000890");
-        colunas.participante_cnpj = Arc::from("12345678000912");
-        colunas.participante_cpf = Arc::from("12345678901");
-        colunas.cod_ncm = Arc::from("01234567");
-        colunas.chave_doc = Arc::from("01234567890123456789012345678901234567890123");
-
-        colunas.format();
-
-        assert_eq!(colunas.estabelecimento_cnpj.as_ref(), "01.234.567/0008-90");
-        assert_eq!(colunas.participante_cnpj.as_ref(), "12.345.678/0009-12");
-        assert_eq!(colunas.participante_cpf.as_ref(), "123.456.789-01");
-        assert_eq!(colunas.cod_ncm.as_ref(), "0123.45.67");
-        assert_eq!(
-            colunas.chave_doc.as_ref(),
-            "01-2345-67.890.123/4567-89-01-234-567.890.123-456.789.012-3"
-        );
-        // assert_eq!(colunas.verificacao_chave.as_ref(), "Válida");
-    }
-}
+#[path = "../tests/docs_fiscais_new_tests.rs"]
+mod docs_fiscais_new_tests;
 
 #[cfg(test)]
-mod tests_csv_safety {
-    use super::{formatar_cnpj, formatar_decimal_csv};
-    use rust_decimal::Decimal;
-
-    #[test]
-    fn formata_cnpj_alfanumerico_sem_trocar_os_caracteres() {
-        assert_eq!(formatar_cnpj("12ABC34501DE35"), "12.ABC.345/01DE-35");
-        assert_eq!(formatar_cnpj("12abc34501de35"), "12.ABC.345/01DE-35");
-        assert_eq!(formatar_cnpj("12345678000195"), "12.345.678/0001-95");
-    }
-
-    #[test]
-    fn csv_decimal_preserva_zero_e_precisao() {
-        let mut buf = String::new();
-        formatar_decimal_csv(Decimal::ZERO, &mut buf);
-        assert_eq!(buf, "0.0");
-
-        let valor = "12345678901234567890.1234".parse::<Decimal>().unwrap();
-        formatar_decimal_csv(valor, &mut buf);
-        assert_eq!(buf, "12345678901234567890.1234");
-    }
-}
+#[path = "../tests/csv_safety_tests.rs"]
+mod csv_safety_tests;
 
 #[cfg(test)]
-mod tests_csv_literal {
-    use super::DocsFiscais;
-    use crate::ExcelExtension;
-    use rust_decimal::Decimal;
-    use rust_decimal_macros::dec;
-    use std::sync::Arc;
-
-    #[test]
-    fn preserva_textos_ficticios_e_valores_decimais_sem_perda() {
-        let doc = DocsFiscais {
-            estabelecimento_nome: Arc::from("EMPRESA FICTICIA DE TESTE"),
-            participante_nome: Arc::from("@PARTICIPANTE FICTICIO"),
-            descr_item: Arc::from("+ITEM FICTICIO"),
-            complementar: Arc::from("=OBSERVACAO FICTICIA"),
-            nome_da_conta: Arc::from("-CONTA FICTICIA"),
-            valor_item: Some(dec!(105.00)),
-            valor_iss: Some(Decimal::ZERO),
-            valor_pis: Some(dec!(1.234567890123456789)),
-            ..Default::default()
-        };
-
-        let cabecalho = DocsFiscais::header_record();
-        let valores = doc.get_values();
-        let casos = [
-            ("Nome do Contribuinte", "EMPRESA FICTICIA DE TESTE"),
-            ("Nome do Participante", "@PARTICIPANTE FICTICIO"),
-            ("Descrição do Item", "+ITEM FICTICIO"),
-            (
-                "Informação Complementar do Documento Fiscal",
-                "=OBSERVACAO FICTICIA",
-            ),
-            ("Escrituração Contábil: Nome da Conta", "-CONTA FICTICIA"),
-            ("Valor Total do Item", "105.0"),
-            ("Valor de ISS", "0.0"),
-            ("Valor de PIS/PASEP", "1.234567890123456789"),
-        ];
-
-        for (coluna, esperado) in casos {
-            let indice = cabecalho
-                .iter()
-                .position(|nome| nome == coluna)
-                .unwrap_or_else(|| panic!("coluna ausente: {coluna}"));
-            assert_eq!(valores[indice], esperado, "coluna {coluna}");
-        }
-    }
-
-    #[test]
-    fn preencher_registro_csv_cobre_todas_as_42_colunas_do_cabecalho() {
-        let doc = DocsFiscais {
-            linhas: 2,
-            arquivo_efd: Arc::from("teste.txt"),
-            num_linha_efd: Some(10),
-            estabelecimento_cnpj: Arc::from("00.000.000/0001-91"),
-            estabelecimento_nome: Arc::from("EMPRESA FICTICIA"),
-            periodo_de_apuracao: chrono::NaiveDate::from_ymd_opt(2024, 5, 1),
-            ano: Some(2024),
-            trimestre: Some(2),
-            mes: Some(crate::MesesDoAno::Maio),
-            tipo_de_operacao: Some(crate::TipoDeOperacao::Entrada),
-            indicador_de_origem: Some(crate::IndicadorDeOrigem::MercadoInterno),
-            tipo_de_credito: Some(crate::TipoDeCredito::AliquotaBasica),
-            registro: Arc::from("C170"),
-            cst: Some(crate::CodigoSituacaoTributaria::CredVincExclRecTribMI),
-            cfop: Some(1102),
-            natureza_bc: Some(crate::NaturezaBaseCalculo::AquisicaoBensRevenda),
-            tipo_item: Some(crate::TipoDoItem::MercadoriaParaRevenda),
-            valor_item: Some(dec!(100.50)),
-            ..Default::default()
-        };
-
-        let mut record = csv::StringRecord::new();
-        let mut buf = String::new();
-        doc.preencher_registro_csv(&mut record, &mut buf);
-        assert_eq!(record.len(), DocsFiscais::header_record().len());
-        assert_eq!(&record[8], "5");
-        assert_eq!(&record[24], "00 - Mercadoria para Revenda");
-        assert_eq!(&record[32], "100.5");
-    }
-}
+#[path = "../tests/csv_literal_tests.rs"]
+mod csv_literal_tests;
