@@ -107,11 +107,11 @@ pub struct Arguments {
     #[arg(short = 't', long, help_heading = FILTROS)]
     pub excluir_cst_49: bool,
 
-    /// Gera o arquivo CSV (requer `-r`).
+    /// Gera o arquivo CSV.
     #[arg(short = 'p', long = "csv", requires = "range", help_heading = SAIDA)]
     pub print_csv: bool,
 
-    /// Não gera a planilha Excel (requer `-r`).
+    /// Não gera a planilha Excel.
     #[arg(short, long, requires = "range", help_heading = SAIDA)]
     pub no_excel: bool,
 
