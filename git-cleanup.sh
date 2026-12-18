@@ -32,7 +32,12 @@
 
 # git log --oneline
 # git reset --hard <commitId> && git clean -f
-# git push --force
+# git push --
+
+# Imprimir conteudo de arquivos de versoes anteriores
+# git ls-tree -r --name-only cc93ed1 | grep -iE 'excel|format'
+# git show cc93ed1:src/export/excel.rs > excel-old.rs
+# git show cc93ed1:src/export/format.rs > format-old.rs
 
 clear
 
