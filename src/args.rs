@@ -51,20 +51,20 @@ EXEMPLOS TÍPICOS E COMPLETOS DE USO (dados fictícios)
    efd-contribuicoes -cr 1 3
 
    # Analisa de 1 a 12 gerando Excel e CSV (delimitador `|`):
-   efd-contribuicoes -r 1 12 -p
+   efd-contribuicoes -pr 1 12
 
    # Gera somente o CSV, sem planilha Excel (`-pn`):
-   efd-contribuicoes -r 1 12 -pn
+   efd-contribuicoes -pnr 1 12
 
 3) Filtros de operação e rateio da receita bruta (`-e`, `-o`, `-t`):
    # Retém nos detalhes e nas chaves apenas operações geradoras de crédito (`-o`):
-   efd-contribuicoes -r 1 12 -o
+   efd-contribuicoes -or 1 12
 
    # Remove operações de saída dos detalhes e das chaves (`-e`):
-   efd-contribuicoes -r 1 12 -e
+   efd-contribuicoes -er 1 12
 
    # Exclui saídas e exclui o CST 49 do rateio da receita bruta (considera CST 01 a 09):
-   efd-contribuicoes -r 1 12 -et
+   efd-contribuicoes -ter 1 12
 
 4) Extração de chaves de acesso de 44 dígitos (`-k`, `-y`):
    # Grava arquivo único `novo/chaves.txt` apenas das operações de crédito:
@@ -99,9 +99,10 @@ EXEMPLOS TÍPICOS E COMPLETOS DE USO (dados fictícios)
    # Limita workers paralelos e calibra fator de estimativa de RAM, com log de depuração:
    efd-contribuicoes -dr 1 12 -j 4 --mem-factor 8
 
-7) Integração com `read-xml` e `join_with_assignments` (cruzamento fiscal):
-   efd-contribuicoes -r 1 12 -pn
+7) Integração com `read-xml`, `cruzamento-fiscal` e `join_with_assignments`:
+   efd-contribuicoes -pnr 1 3
    read-xml -catrb --collapse-spaces
+   cruzamento-fiscal -e \"novo/Info do Contribuinte EFD Contribuicoes.csv\"
    join_with_assignments -1 \"novo/Info do Contribuinte EFD Contribuicoes.csv\" -2 \"Info da Receita sobre o Contribuinte.csv\" -c true -p true";
 
 // Seções da ajuda, exibidas na ordem em que aparecem em `Arguments`.
