@@ -1,4 +1,4 @@
-use regex::{Regex, RegexSet};
+use regex::RegexSet;
 use std::sync::LazyLock;
 
 /*
@@ -13,15 +13,6 @@ All flags are by default disabled unless stated otherwise. They are:
     u     Unicode support (enabled by default)
     x     verbose mode, ignores whitespace and allow line comments (starting with `#`)
 */
-
-pub static REGEX_REMOVE_NON_DIGITS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?isx)
-        \D
-    ",
-    )
-    .unwrap()
-});
 
 pub static FORMAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
     RegexSet::new([

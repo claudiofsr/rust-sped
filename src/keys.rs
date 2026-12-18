@@ -2,22 +2,10 @@
 //!
 //! * Sem `--keys-lines` (`-y`): grava todas as chaves em `novo/chaves.txt`, sem particionamento.
 //! * Com `--keys-lines N` (`-y N`): segrega por tipo de documento (NFe, CTe, MDFe, NFCe, CTeOS
-//!   e OUTROS), cada arquivo com no máximo `N` linhas (`chaves-nfe-parte01.txt`, ...), com
-//!   padding dinâmico de zeros conforme o máximo de partições (`01`..`99`, `001`..`999`, ...).
+//!   e OUTROS), cada arquivo com no máximo `N` linhas (`chaves-nfe-parte01.txt`, ...).
 //!
-//! Garantias:
-//! * chaves de 44 dígitos numéricos (campos vazios/inválidos são ignorados);
-//! * únicas (uma chave aparece uma vez, não uma vez por item) e em ordem crescente;
-//! * o tipo vem do modelo da chave (posições 21 e 22): 55 NFe, 57 CTe, 58 MDFe,
-//!   65 NFCe, 67 CTeOS; qualquer outro modelo vai para `OUTROS`;
-//! * respeita `-e` (`--excluir-saidas`) e `-o` (`--operacoes-de-creditos`), com a
-//!   mesma regra de `should_keep_record` usada nos arquivos Excel/CSV;
-//! * as barras de progresso são desenhadas em stderr; em stdout vai somente o resumo;
-//! * funciona no modo padrão e no modo `--stream`: nos dois, cada arquivo EFD é
-//!   analisado e descartado, retendo apenas o conjunto de chaves. Um único pool
-//!   Rayon compartilha `--jobs` e o orçamento de RAM entre arquivos e parser;
-//! * arquivos de chaves de execuções anteriores (`chaves.txt` e `chaves-*-parteNN.txt`)
-//!   são removidos antes de gravar, para que nunca sobrem arquivos antigos misturados.
+//! Usa [`Chave`] em pilha (`Copy`, compatível com CNPJ numérico e alfanumérico) e
+//! [`ModeloDoc`] (fonte única, sem enum duplicado).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,7 +17,7 @@ use std::{
 use indicatif::MultiProgress;
 
 use crate::{
-    AppConfig, DocsFiscais, EFDError, EFDResult, ResultExt,
+    AppConfig, Chave, DocsFiscais, EFDError, EFDResult, ModeloDoc, ResultExt,
     analyze_all::should_keep_record,
     analyze_one_file,
     sysmem::{
@@ -37,13 +25,6 @@ use crate::{
         processar_arquivos_em_paralelo,
     },
 };
-
-/// Nº de dígitos da chave de acesso de um documento fiscal eletrônico.
-pub const TAMANHO_CHAVE: usize = 44;
-
-/// Posições (base 0) do modelo do documento dentro da chave: 21º e 22º dígitos.
-const INICIO_MODELO: usize = 20;
-const FIM_MODELO: usize = 22;
 
 /// Nome do arquivo único quando `--keys` é usado sem `--keys-lines` (`-y`).
 pub const ARQUIVO_CHAVES_UNICO: &str = "chaves.txt";
@@ -53,92 +34,26 @@ const PREFIXO_ARQUIVO: &str = "chaves-";
 const SEPARADOR_PARTE: &str = "-parte";
 const EXTENSAO_ARQUIVO: &str = ".txt";
 
-/// Tipo de documento fiscal eletrônico, identificado pelo modelo da chave de acesso.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TipoChave {
-    Nfe,
-    Cte,
-    Mdfe,
-    Nfce,
-    CteOs,
-    Outros,
-}
-
-/// Fonte única dos tipos: (tipo, modelo, sigla). A ordem segue a do enum (`tipo as usize`).
-const TABELA: [(TipoChave, &str, &str); 6] = [
-    (TipoChave::Nfe, "55", "NFe"),
-    (TipoChave::Cte, "57", "CTe"),
-    (TipoChave::Mdfe, "58", "MDFe"),
-    (TipoChave::Nfce, "65", "NFCe"),
-    (TipoChave::CteOs, "67", "CTeOS"),
-    (TipoChave::Outros, "", "OUTROS"),
-];
-
-impl TipoChave {
-    /// Modelo do documento (dois dígitos); vazio para `Outros`.
-    pub const fn modelo(self) -> &'static str {
-        TABELA[self as usize].1
-    }
-
-    /// Sigla do documento (`NFe`, `CTe`, ...).
-    pub const fn sigla(self) -> &'static str {
-        TABELA[self as usize].2
-    }
-
-    /// Identifica o tipo pelo modelo (posições 21 e 22) de uma chave de 44 dígitos.
-    ///
-    /// Chaves que não tenham exatamente 44 dígitos ou cujo modelo seja desconhecido são `Outros`.
-    pub fn from_chave(chave: &str) -> Self {
-        if chave.len() != TAMANHO_CHAVE || !chave.bytes().all(|b| b.is_ascii_digit()) {
-            return Self::Outros;
-        }
-        let modelo = &chave[INICIO_MODELO..FIM_MODELO];
-        TABELA
-            .iter()
-            .find(|(_, m, _)| !m.is_empty() && *m == modelo)
-            .map_or(Self::Outros, |&(tipo, _, _)| tipo)
-    }
-}
-
-/// Normaliza o campo "Chave do Documento" para os 44 dígitos crus.
-///
-/// Aceita a chave crua (`0123...`) e a já formatada por `DocsFiscais::format`
-/// (`01-2345-67.890.123/4567-89-...`), cujos únicos separadores são `-`, `.` e `/`.
-/// Retorna `None` para campo vazio, com outros caracteres ou com nº de dígitos
-/// diferente de 44.
-pub fn normalizar_chave(campo: &str) -> Option<String> {
-    let mut chave = String::with_capacity(TAMANHO_CHAVE);
-
-    for c in campo.trim().chars() {
-        match c {
-            '0'..='9' => {
-                if chave.len() == TAMANHO_CHAVE {
-                    return None; // dígitos demais
-                }
-                chave.push(c);
-            }
-            '-' | '.' | '/' => {}
-            _ => return None,
-        }
-    }
-
-    (chave.len() == TAMANHO_CHAVE).then_some(chave)
+/// Normaliza uma chave crua ou formatada (`DocsFiscais::format`), retornando [`Chave`] (44 chars).
+#[inline]
+pub fn normalizar_chave(campo: &str) -> Option<Chave> {
+    Chave::new(campo)
 }
 
 /// Chaves únicas e ordenadas dos documentos que sobrevivem aos filtros de `config`.
-pub fn extrair_chaves(docs: &[DocsFiscais], config: &AppConfig) -> BTreeSet<String> {
+pub fn extrair_chaves(docs: &[DocsFiscais], config: &AppConfig) -> BTreeSet<Chave> {
     docs.iter()
         .filter(|doc| should_keep_record(doc, config))
-        .filter_map(|doc| normalizar_chave(&doc.chave_doc))
+        .filter_map(|doc| Chave::new(&doc.chave_doc))
         .collect()
 }
 
-/// Separa as chaves por tipo de documento, mantendo a ordem crescente em cada grupo.
-pub fn agrupar_por_tipo(chaves: &BTreeSet<String>) -> BTreeMap<TipoChave, Vec<&str>> {
-    let mut grupos: BTreeMap<TipoChave, Vec<&str>> = BTreeMap::new();
-    for chave in chaves {
+/// Separa as chaves por categoria de modelo, mantendo a ordem crescente em cada grupo.
+pub fn agrupar_por_tipo(chaves: &BTreeSet<Chave>) -> BTreeMap<ModeloDoc, Vec<Chave>> {
+    let mut grupos: BTreeMap<ModeloDoc, Vec<Chave>> = BTreeMap::new();
+    for &chave in chaves {
         grupos
-            .entry(TipoChave::from_chave(chave))
+            .entry(chave.modelo().particao_chave())
             .or_default()
             .push(chave);
     }
@@ -146,14 +61,11 @@ pub fn agrupar_por_tipo(chaves: &BTreeSet<String>) -> BTreeMap<TipoChave, Vec<&s
 }
 
 /// Nome de uma parte (`indice` a partir de 1): `chaves-nfe-parte01.txt`.
-///
-/// O índice tem ao menos dois dígitos e, com 100 partes ou mais, a largura de `total`,
-/// para que a ordem alfabética dos arquivos seja a ordem das partes.
-pub fn nome_da_parte(tipo: TipoChave, indice: usize, total: usize) -> String {
+pub fn nome_da_parte(modelo: &ModeloDoc, indice: usize, total: usize) -> String {
     let largura = (total.max(1).ilog10() as usize + 1).max(2);
     format!(
         "{PREFIXO_ARQUIVO}{}{SEPARADOR_PARTE}{indice:0largura$}{EXTENSAO_ARQUIVO}",
-        tipo.sigla().to_ascii_lowercase()
+        modelo.sigla_particao().to_ascii_lowercase()
     )
 }
 
@@ -169,9 +81,9 @@ fn eh_arquivo_de_parte(nome: &str) -> bool {
         return false;
     };
 
-    TABELA
+    ModeloDoc::SIGLAS_PARTICAO
         .iter()
-        .any(|(_, _, sigla)| sigla.eq_ignore_ascii_case(tipo))
+        .any(|sigla| sigla.eq_ignore_ascii_case(tipo))
         && !numero.is_empty()
         && numero.bytes().all(|b| b.is_ascii_digit())
 }
@@ -186,12 +98,11 @@ pub struct ParteGravada {
 /// Resumo dos arquivos gravados para um tipo de documento.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumoDoTipo {
-    pub tipo: TipoChave,
+    pub tipo: ModeloDoc,
     pub total: usize,
     pub partes: Vec<ParteGravada>,
 }
 
-/// Remove arquivos de chaves de execuções anteriores (`chaves.txt` e `chaves-*-parteNN.txt`).
 fn remover_arquivos_antigos(diretorio: &Path) -> EFDResult<()> {
     for entrada in fs::read_dir(diretorio).loc()? {
         let caminho = entrada.loc()?.path();
@@ -207,28 +118,26 @@ fn remover_arquivos_antigos(diretorio: &Path) -> EFDResult<()> {
     Ok(())
 }
 
-/// Cria o diretório de saída e remove arquivos de chaves de execuções anteriores.
 fn preparar_diretorio_de_chaves(diretorio: &Path) -> EFDResult<()> {
     fs::create_dir_all(diretorio)
         .map_loc(|e| EFDError::DirectoryCreationFailed(diretorio.display().to_string(), e))?;
     remover_arquivos_antigos(diretorio)
 }
 
-/// Grava uma sequência de chaves em `caminho`, uma chave por linha.
-fn gravar_arquivo_de_chaves<S: AsRef<str>>(
+fn gravar_arquivo_de_chaves(
     caminho: &Path,
-    chaves: impl IntoIterator<Item = S>,
+    chaves: impl IntoIterator<Item = Chave>,
 ) -> EFDResult<()> {
     let mut arquivo = BufWriter::new(File::create(caminho).loc()?);
     for chave in chaves {
-        writeln!(arquivo, "{}", chave.as_ref()).loc()?;
+        writeln!(arquivo, "{chave}").loc()?;
     }
     arquivo.flush().loc()
 }
 
 /// Grava todas as chaves únicas e ordenadas em `diretorio/chaves.txt`, sem particionamento.
 pub fn gravar_chaves_completo(
-    chaves: &BTreeSet<String>,
+    chaves: &BTreeSet<Chave>,
     diretorio: &Path,
 ) -> EFDResult<Option<ParteGravada>> {
     preparar_diretorio_de_chaves(diretorio)?;
@@ -238,17 +147,16 @@ pub fn gravar_chaves_completo(
     }
 
     let caminho = diretorio.join(ARQUIVO_CHAVES_UNICO);
-    gravar_arquivo_de_chaves(&caminho, chaves)?;
+    gravar_arquivo_de_chaves(&caminho, chaves.iter().copied())?;
     Ok(Some(ParteGravada {
         caminho,
         linhas: chaves.len(),
     }))
 }
 
-/// Grava as chaves em `diretorio`, um conjunto de arquivos por tipo de documento,
-/// com no máximo `linhas_por_parte` linhas cada (valor 0 é tratado como 1).
+/// Grava as chaves em `diretorio`, particionadas por modelo, com até `linhas_por_parte` linhas.
 pub fn gravar_chaves_particionadas(
-    chaves: &BTreeSet<String>,
+    chaves: &BTreeSet<Chave>,
     diretorio: &Path,
     linhas_por_parte: usize,
 ) -> EFDResult<Vec<ResumoDoTipo>> {
@@ -264,8 +172,8 @@ pub fn gravar_chaves_particionadas(
                 .chunks(linhas_por_parte)
                 .enumerate()
                 .map(|(i, bloco)| {
-                    let caminho = diretorio.join(nome_da_parte(tipo, i + 1, total_de_partes));
-                    gravar_arquivo_de_chaves(&caminho, bloco)?;
+                    let caminho = diretorio.join(nome_da_parte(&tipo, i + 1, total_de_partes));
+                    gravar_arquivo_de_chaves(&caminho, bloco.iter().copied())?;
                     Ok(ParteGravada {
                         caminho,
                         linhas: bloco.len(),
@@ -301,14 +209,14 @@ pub fn escrever_resumo(
     )?;
 
     for resumo in resumos {
-        let modelo = match resumo.tipo.modelo() {
-            "" => "-",
-            modelo => modelo,
+        let modelo = match &resumo.tipo {
+            ModeloDoc::Outro(_) => "-",
+            outro => outro.code(),
         };
         writeln!(
             write,
             "  • {:<6} (modelo {modelo}): {} chave(s) -> {} arquivo(s)",
-            resumo.tipo.sigla(),
+            resumo.tipo.sigla_particao(),
             resumo.total,
             resumo.partes.len()
         )?;
@@ -327,14 +235,13 @@ pub fn escrever_resumo(
     Ok(())
 }
 
-/// Analisa um arquivo EFD e devolve apenas as suas chaves (o restante é descartado).
 fn chaves_do_arquivo(
     config: &AppConfig,
     multi: &MultiProgress,
     arquivo: &Path,
     index: usize,
     total: usize,
-) -> EFDResult<BTreeSet<String>> {
+) -> EFDResult<BTreeSet<Chave>> {
     let info = analyze_one_file(multi, arquivo, index, total).map_loc(|error| {
         EFDError::AnalyzeFileError {
             source: Box::new(error),
@@ -345,12 +252,11 @@ fn chaves_do_arquivo(
     Ok(extrair_chaves(&info.all_docs, config))
 }
 
-/// Coleta chaves com um único pool Rayon compartilhado entre arquivos e parser interno,
-/// limitando os arquivos simultâneos conforme o orçamento de 90% da RAM.
+/// Coleta chaves com um único pool Rayon compartilhado entre arquivos e parser interno.
 pub fn coletar_chaves(
     config: &AppConfig,
     planejamento: PlanejamentoParalelo,
-) -> EFDResult<BTreeSet<String>> {
+) -> EFDResult<BTreeSet<Chave>> {
     let files = &config.all_files;
     let total = files.len();
     let multi = MultiProgress::new();
@@ -379,9 +285,8 @@ pub fn coletar_chaves(
     Ok(chaves)
 }
 
-/// Chaves únicas de todos os arquivos; o orçamento de RAM (90%) e `--jobs` valem
-/// igualmente no modo padrão e no modo streaming.
-pub fn obter_chaves(config: &AppConfig) -> EFDResult<BTreeSet<String>> {
+/// Chaves únicas de todos os arquivos.
+pub fn obter_chaves(config: &AppConfig) -> EFDResult<BTreeSet<Chave>> {
     if config.all_files.is_empty() {
         return Ok(BTreeSet::new());
     }
@@ -411,9 +316,7 @@ pub fn escrever_resumo_unico(
     Ok(())
 }
 
-/// Ponto de entrada do modo `--keys`: coleta as chaves, grava em `config.output_dir`
-/// (`chaves.txt` único se `--keys-lines` não for informado, ou particionado por tipo)
-/// e escreve o resumo em `write`.
+/// Ponto de entrada do modo `--keys`.
 pub fn executar_chaves(config: &AppConfig, write: &mut dyn Write) -> EFDResult<()> {
     let chaves = obter_chaves(config)?;
 
@@ -434,8 +337,6 @@ pub fn executar_chaves(config: &AppConfig, write: &mut dyn Write) -> EFDResult<(
 #[path = "tests/keys_modo_unico_e_padding_tests.rs"]
 mod keys_modo_unico_e_padding_tests;
 
-/// Run tests with:
-/// cargo test -- --show-output keys_tests
 #[cfg(test)]
 #[path = "tests/keys_tests.rs"]
 mod keys_tests;

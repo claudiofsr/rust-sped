@@ -2,7 +2,11 @@
 
 use std::path::Path;
 
-use super::{CNPJ_BASE_LEN, CNPJ_LEN, ToCNPJ, formatar_cnpj, normalizar_cnpj};
+use super::{CNPJ_BASE_LEN, CNPJ_LEN, Cnpj, ToCNPJ, formatar_cnpj};
+
+fn normalizar_cnpj(valor: &str) -> Option<[u8; CNPJ_LEN]> {
+    Cnpj::parse_valido(valor).ok().map(|c| c.0)
+}
 use crate::{EFDError, EFDResult, Registro0000, SpedParser};
 
 const NUMERICO: &str = "11222333000181";
@@ -92,7 +96,7 @@ fn todo_caractere_do_alfabeto_em_toda_posicao_da_base() {
 
 #[test]
 fn varredura_de_raizes_numericas_confere_com_a_referencia() {
-    for n in 0..20_000_u64 {
+    for n in 1..20_000_u64 {
         let cnpj = com_dvs(&format!("{:012}", n * 49_999_999));
         assert_eq!(normalizado(&cnpj), Some(cnpj.clone()));
     }
@@ -226,4 +230,23 @@ fn registro_0000_exige_cnpj_valido() {
         let erro = registro_0000(valor).expect_err(valor);
         assert!(matches!(erro.flatten(), EFDError::InvalidCNPJ { .. }));
     }
+}
+
+#[test]
+fn cnpj_struct_expoe_propriedades_e_rejeita_sequencia_repetida() {
+    assert!(Cnpj::parse_valido("00000000000000").is_err());
+    assert!(Cnpj::parse_valido("11111111111111").is_err());
+
+    let c = Cnpj::parse_valido("12.abc.345/01de-35").unwrap();
+    assert_eq!(c.as_str(), "12ABC34501DE35");
+    assert_eq!(c.base(), "12ABC345");
+    assert_eq!(c.base_formatada(), "12.ABC.345");
+    assert_eq!(c.ordem(), "01DE");
+    assert_eq!(c.dv(), "35");
+    assert_eq!(c.formatado(), "12.ABC.345/01DE-35");
+
+    let json = serde_json::to_string(&c).unwrap();
+    assert_eq!(json, r#""12ABC34501DE35""#);
+    let back: Cnpj = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, c);
 }

@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 
 use crate::{
     AnaliseDosCreditos, CodigoDoCredito, CodigoSituacaoTributaria, ConsolidacaoCST, EFDError,
-    EFDResult, GrupoDeContas, IndicadorDeOrigem, MesesDoAno, ModeloDocFiscal, NaturezaBaseCalculo,
+    EFDResult, GrupoDeContas, IndicadorDeOrigem, MesesDoAno, ModeloDoc, NaturezaBaseCalculo,
     PRECISAO_FLOAT, SMALL_VALUE, TipoDoItem,
     structures::{analise_dos_creditos::Chaves, consolidacao_cst::Keys},
 };
@@ -661,7 +661,7 @@ bridge_from_str_to_efd!(
     CodigoDoCredito,
     TipoDoItem,
     GrupoDeContas,
-    ModeloDocFiscal,
+    ModeloDoc,
     NaturezaBaseCalculo,
     CodigoSituacaoTributaria
 );

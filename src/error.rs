@@ -67,6 +67,18 @@ pub enum EFDError {
     FormatNotFound(String),
 
     /// Erro de formato ou conteúdo específico do arquivo/linha: CNPJ inválido encontrado.
+    #[error("CNPJ inválido: {0}")]
+    InvalidCnpj(String),
+
+    #[error("CPF inválido: {0}")]
+    InvalidCpf(String),
+
+    #[error("Chave de acesso inválida: {0}")]
+    InvalidKey(#[from] crate::DVError),
+
+    #[error("Modelo de documento fiscal inválido: {0}")]
+    InvalidModel(String),
+
     #[error(
         "CNPJ inválido.\n\
          Arquivo: {arquivo:?}\n\

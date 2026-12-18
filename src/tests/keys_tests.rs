@@ -1,5 +1,5 @@
 use super::*;
-use crate::{NaturezaBaseCalculo, TipoDeOperacao};
+use crate::{Chave, ModeloDoc, NaturezaBaseCalculo, TAMANHO_CHAVE, TipoDeOperacao};
 use std::sync::Arc;
 
 // Todas as chaves destes testes são fictícias (CNPJ 12345678000190 e numeração sequencial).
@@ -19,9 +19,9 @@ fn chave_ficticia(modelo: &str, seq: usize) -> String {
 }
 
 /// `quantidade` chaves distintas e fictícias do `modelo`.
-fn conjunto(modelo: &str, quantidade: usize) -> BTreeSet<String> {
+fn conjunto(modelo: &str, quantidade: usize) -> BTreeSet<Chave> {
     (1..=quantidade)
-        .map(|seq| chave_ficticia(modelo, seq))
+        .map(|seq| Chave::new(&chave_ficticia(modelo, seq)).unwrap())
         .collect()
 }
 
@@ -73,7 +73,10 @@ fn doc(
 }
 
 fn chaves_do_exemplo(config: &AppConfig) -> EFDResult<Vec<String>> {
-    Ok(obter_chaves(config)?.into_iter().collect())
+    Ok(obter_chaves(config)?
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect())
 }
 
 fn config_exemplo(copias: usize) -> AppConfig {
@@ -90,14 +93,29 @@ fn config_exemplo(copias: usize) -> AppConfig {
 // ------------------------------------------------------------------ //
 
 #[test]
-fn normalizar_aceita_chave_crua_de_44_digitos() {
-    assert_eq!(normalizar_chave(K1).as_deref(), Some(K1));
-    assert_eq!(normalizar_chave(&format!("  {K1}\t")).as_deref(), Some(K1));
+fn normalizar_aceita_chave_crua_e_alfanumerica() {
+    assert_eq!(normalizar_chave(K1).as_ref().map(Chave::as_str), Some(K1));
+    assert_eq!(
+        normalizar_chave(&format!("  {K1}\t"))
+            .as_ref()
+            .map(Chave::as_str),
+        Some(K1)
+    );
+    assert_eq!(
+        normalizar_chave(&format!("{} {}", &K1[..22], &K1[22..]))
+            .as_ref()
+            .map(Chave::as_str),
+        Some(K1)
+    );
+    let alnum = "35260112ABC345000188550010000012341000012345";
+    assert_eq!(
+        normalizar_chave(alnum).as_ref().map(Chave::as_str),
+        Some(alnum)
+    );
 }
 
 #[test]
 fn normalizar_aceita_chave_formatada_pelo_programa() {
-    // O builder chama `DocsFiscais::format`: a chave chega com `-`, `.` e `/`.
     let mut d = doc(K1, None, None);
     d.format();
     assert_ne!(
@@ -105,7 +123,10 @@ fn normalizar_aceita_chave_formatada_pelo_programa() {
         K1,
         "format() deveria ter inserido separadores"
     );
-    assert_eq!(normalizar_chave(&d.chave_doc).as_deref(), Some(K1));
+    assert_eq!(
+        normalizar_chave(&d.chave_doc).as_ref().map(Chave::as_str),
+        Some(K1)
+    );
 }
 
 #[test]
@@ -117,7 +138,6 @@ fn normalizar_ignora_campos_vazios_ou_invalidos() {
         K1[..43].into(),                        // 43 dígitos
         format!("{K1}0"),                       // 45 dígitos
         format!("{}X", &K1[..43]),              // letra
-        format!("{} {}", &K1[..22], &K1[22..]), // espaço interno
         format!("{}_{}", &K1[..22], &K1[22..]), // outro separador
         format!("{}X{}", &K1[..22], &K1[22..]), // 44 dígitos + letra no meio
         format!("X{K1}"),                       // 44 dígitos + letra no início
@@ -151,6 +171,7 @@ fn chaves_sao_unicas_ordenadas_e_ignoram_invalidas() {
 
     let chaves: Vec<String> = extrair_chaves(&docs, &AppConfig::default())
         .into_iter()
+        .map(|c| c.to_string())
         .collect();
 
     assert_eq!(chaves, vec![K1, K2, K3]);
@@ -184,7 +205,10 @@ fn excluir_saidas_filtra_as_chaves() {
         excluir_saidas: true,
         ..Default::default()
     };
-    let chaves: Vec<String> = extrair_chaves(&docs, &config).into_iter().collect();
+    let chaves: Vec<String> = extrair_chaves(&docs, &config)
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect();
     assert_eq!(chaves, vec![K1]);
 }
 
@@ -203,7 +227,10 @@ fn operacoes_de_creditos_filtra_as_chaves() {
         operacoes_de_creditos: true,
         ..Default::default()
     };
-    let chaves: Vec<String> = extrair_chaves(&docs, &config).into_iter().collect();
+    let chaves: Vec<String> = extrair_chaves(&docs, &config)
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect();
     assert_eq!(chaves, vec![K1]);
 }
 
@@ -223,58 +250,35 @@ fn filtros_combinados_e_independentes_do_tipo() {
         operacoes_de_creditos: true,
         ..Default::default()
     };
-    let chaves: Vec<String> = extrair_chaves(&docs, &config).into_iter().collect();
+    let chaves: Vec<String> = extrair_chaves(&docs, &config)
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect();
     assert_eq!(chaves, vec![K1]);
 }
-
-// ------------------------------------------------------------------ //
-// TipoChave
-// ------------------------------------------------------------------ //
 
 #[test]
 fn tipo_da_chave_segue_o_modelo_das_posicoes_21_e_22() {
     for (modelo, esperado) in [
-        ("55", TipoChave::Nfe),
-        ("57", TipoChave::Cte),
-        ("58", TipoChave::Mdfe),
-        ("65", TipoChave::Nfce),
-        ("67", TipoChave::CteOs),
-        ("99", TipoChave::Outros),
-        ("00", TipoChave::Outros),
+        ("55", ModeloDoc::Nfe55),
+        ("57", ModeloDoc::Cte57),
+        ("58", ModeloDoc::Mdfe58),
+        ("65", ModeloDoc::Nfce65),
+        ("67", ModeloDoc::CteOs67),
+        ("99", ModeloDoc::Outro("OUTROS".to_string())),
+        ("00", ModeloDoc::Outro("OUTROS".to_string())),
     ] {
-        assert_eq!(
-            TipoChave::from_chave(&chave_ficticia(modelo, 1)),
-            esperado,
-            "modelo {modelo}"
-        );
+        let ch = Chave::new(&chave_ficticia(modelo, 1)).unwrap();
+        assert_eq!(ch.modelo().particao_chave(), esperado, "modelo {modelo}");
     }
-    assert_eq!(TipoChave::from_chave(K1), TipoChave::Nfe);
-    assert_eq!(TipoChave::from_chave(K3), TipoChave::Cte);
-}
-
-#[test]
-fn chave_invalida_e_do_tipo_outros() {
-    let ruins = [
-        String::new(),
-        "123".to_string(),
-        K1[..43].to_string(),
-        format!("{K1}0"),
-        format!("{}X", &K1[..43]),
-    ];
-    for ruim in &ruins {
-        assert_eq!(TipoChave::from_chave(ruim), TipoChave::Outros, "{ruim:?}");
-    }
-}
-
-#[test]
-fn tabela_de_tipos_segue_a_ordem_do_enum_e_nao_repete_siglas() {
-    for (i, (tipo, modelo, sigla)) in TABELA.iter().enumerate() {
-        assert_eq!(*tipo as usize, i, "{sigla}");
-        assert_eq!(tipo.modelo(), *modelo);
-        assert_eq!(tipo.sigla(), *sigla);
-    }
-    let siglas: BTreeSet<&str> = TABELA.iter().map(|(_, _, sigla)| *sigla).collect();
-    assert_eq!(siglas.len(), TABELA.len());
+    assert_eq!(
+        Chave::new(K1).unwrap().modelo().particao_chave(),
+        ModeloDoc::Nfe55
+    );
+    assert_eq!(
+        Chave::new(K3).unwrap().modelo().particao_chave(),
+        ModeloDoc::Cte57
+    );
 }
 
 // ------------------------------------------------------------------ //
@@ -284,19 +288,19 @@ fn tabela_de_tipos_segue_a_ordem_do_enum_e_nao_repete_siglas() {
 #[test]
 fn nome_da_parte_tem_ao_menos_dois_digitos() {
     assert_eq!(
-        nome_da_parte(TipoChave::Nfe, 1, 7),
+        nome_da_parte(&ModeloDoc::Nfe55, 1, 7),
         "chaves-nfe-parte01.txt"
     );
     assert_eq!(
-        nome_da_parte(TipoChave::Nfe, 7, 7),
+        nome_da_parte(&ModeloDoc::Nfe55, 7, 7),
         "chaves-nfe-parte07.txt"
     );
     assert_eq!(
-        nome_da_parte(TipoChave::CteOs, 1, 1),
+        nome_da_parte(&ModeloDoc::CteOs67, 1, 1),
         "chaves-cteos-parte01.txt"
     );
     assert_eq!(
-        nome_da_parte(TipoChave::Outros, 12, 12),
+        nome_da_parte(&ModeloDoc::Outro("OUTROS".to_string()), 12, 12),
         "chaves-outros-parte12.txt"
     );
 }
@@ -304,10 +308,10 @@ fn nome_da_parte_tem_ao_menos_dois_digitos() {
 #[test]
 fn nome_da_parte_usa_a_largura_do_total_a_partir_de_100_partes() {
     assert_eq!(
-        nome_da_parte(TipoChave::Nfe, 5, 120),
+        nome_da_parte(&ModeloDoc::Nfe55, 5, 120),
         "chaves-nfe-parte005.txt"
     );
-    assert!(nome_da_parte(TipoChave::Nfe, 99, 120) < nome_da_parte(TipoChave::Nfe, 100, 120));
+    assert!(nome_da_parte(&ModeloDoc::Nfe55, 99, 120) < nome_da_parte(&ModeloDoc::Nfe55, 100, 120));
 }
 
 #[test]
@@ -339,12 +343,15 @@ fn reconhece_somente_arquivos_de_parte() {
 
 #[test]
 fn agrupa_por_tipo_mantendo_a_ordem_crescente() {
-    let chaves: BTreeSet<String> = [K3, K2, K1].map(String::from).into();
+    let k1 = Chave::new(K1).unwrap();
+    let k2 = Chave::new(K2).unwrap();
+    let k3 = Chave::new(K3).unwrap();
+    let chaves: BTreeSet<Chave> = [k3, k2, k1].into();
     let grupos = agrupar_por_tipo(&chaves);
 
     assert_eq!(grupos.len(), 2);
-    assert_eq!(grupos[&TipoChave::Nfe], vec![K1, K2]);
-    assert_eq!(grupos[&TipoChave::Cte], vec![K3]);
+    assert_eq!(grupos[&ModeloDoc::Nfe55], vec![k1, k2]);
+    assert_eq!(grupos[&ModeloDoc::Cte57], vec![k3]);
 }
 
 // ------------------------------------------------------------------ //
@@ -362,13 +369,13 @@ fn divide_em_partes_de_no_maximo_n_linhas() -> EFDResult<()> {
     assert_eq!(resumos.len(), 2);
 
     let nfe = &resumos[0];
-    assert_eq!(nfe.tipo, TipoChave::Nfe);
+    assert_eq!(nfe.tipo, ModeloDoc::Nfe55);
     assert_eq!(nfe.total, 2500);
     let linhas: Vec<usize> = nfe.partes.iter().map(|p| p.linhas).collect();
     assert_eq!(linhas, vec![999, 999, 502]);
 
     let cte = &resumos[1];
-    assert_eq!(cte.tipo, TipoChave::Cte);
+    assert_eq!(cte.tipo, ModeloDoc::Cte57);
     let linhas: Vec<usize> = cte.partes.iter().map(|p| p.linhas).collect();
     assert_eq!(linhas, vec![999, 1]);
 
@@ -389,7 +396,13 @@ fn divide_em_partes_de_no_maximo_n_linhas() -> EFDResult<()> {
         .iter()
         .flat_map(|p| linhas_do_arquivo(&p.caminho))
         .collect();
-    assert_eq!(lidas, conjunto("55", 2500).into_iter().collect::<Vec<_>>());
+    assert_eq!(
+        lidas,
+        conjunto("55", 2500)
+            .into_iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+    );
     Ok(())
 }
 
@@ -421,7 +434,11 @@ fn limite_zero_equivale_a_uma_linha_por_arquivo() -> EFDResult<()> {
 #[test]
 fn modelos_desconhecidos_vao_para_o_arquivo_outros() -> EFDResult<()> {
     let tmp = DirTemporario::novo("outros");
-    let chaves: BTreeSet<String> = [chave_ficticia("99", 1), chave_ficticia("67", 1)].into();
+    let chaves: BTreeSet<Chave> = [
+        Chave::new(&chave_ficticia("99", 1)).unwrap(),
+        Chave::new(&chave_ficticia("67", 1)).unwrap(),
+    ]
+    .into();
 
     gravar_chaves_particionadas(&chaves, &tmp.0, 999)?;
 

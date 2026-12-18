@@ -3,12 +3,12 @@ use log::{Level, log_enabled};
 use rayon::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use std::{collections::HashMap, fmt::Write, str::FromStr, sync::Arc};
+use std::{collections::HashMap, fmt::Write, sync::Arc};
 
 use crate::{
     ALIQ_BASICA_COF, ALIQ_BASICA_PIS, Bloco1, BlocoA, BlocoC, BlocoD, BlocoF, BlocoI, BlocoM,
     CSTOption, CodigoDoCredito, CodigoSituacaoTributaria, DECIMAL_ALIQ, DECIMAL_VALOR, DecimalExt,
-    DocsFiscais, IndicadorDeOrigem, MesesDoAno, ModeloDocFiscal, NaturezaBaseCalculo, SpedContext,
+    DocsFiscais, IndicadorDeOrigem, MesesDoAno, ModeloDoc, NaturezaBaseCalculo, SpedContext,
     SpedFile, SpedRecordTrait, StringParser, TipoDeCredito, TipoDeOperacao, blocos::*,
     capture_cnpj, cred_presumido, impl_dopai, impl_filho, is_importacao, obter_natureza_da_bc,
     obter_pis_da_tabela_estatica, process_child_and_parent, process_correlations,
@@ -984,10 +984,10 @@ impl<'a> DocsBuilder<'a> {
         self.doc.valor_icms = filho.get_valor_icms().or(self.header.vl_icms);
 
         if let Some(m) = filho.get_cod_mod().or(self.header.cod_mod) {
-            self.doc.modelo_doc_fiscal = ModeloDocFiscal::from_str(m)
-                .map(|modelo| modelo.descricao_com_codigo()) // Se Ok, formata: "55 - Nota Fiscal..."
-                .unwrap_or_default() // Se Err (inválido), retorna ""
-                .into(); // String -> Arc<str>
+            self.doc.modelo_doc_fiscal = ModeloDoc::from_code(m)
+                .map(|modelo| modelo.descricao_com_codigo())
+                .unwrap_or_default()
+                .into();
         }
 
         self

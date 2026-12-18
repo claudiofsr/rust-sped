@@ -2,14 +2,18 @@ mod analyze_all;
 mod analyze_one;
 mod args;
 mod blocos;
+mod chave;
 mod cnpj;
 mod config;
+mod cpf;
+mod dv;
 mod error;
 mod excel;
 mod extractor;
 mod keys;
 mod macros;
 mod model;
+mod modelo_doc;
 mod parser;
 mod regex;
 mod spill;
@@ -23,9 +27,9 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
 pub use self::{
-    analyze_all::*, analyze_one::*, args::*, blocos::*, cnpj::ToCNPJ, config::*, error::*,
-    excel::*, extractor::*, keys::*, model::*, parser::*, regex::*, structures::*, tabelas::*,
-    traits::*, utils::*,
+    analyze_all::*, analyze_one::*, args::*, blocos::*, chave::*, cnpj::*, config::*, cpf::*,
+    error::*, excel::*, extractor::*, keys::*, model::*, modelo_doc::*, parser::*, regex::*,
+    structures::*, tabelas::*, traits::*, utils::*,
 };
 
 // Definição da tolerância para comparações de ponto flutuante.

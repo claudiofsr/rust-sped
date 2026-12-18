@@ -1,5 +1,5 @@
 use chrono::{Datelike, NaiveDate};
-use claudiofsr_lib::{CFOP_VENDA_DE_IMOBILIZADO, OUTRAS_RECEITAS_REGEX, StrExtension};
+use claudiofsr_lib::{CFOP_VENDA_DE_IMOBILIZADO, OUTRAS_RECEITAS_REGEX};
 use compact_str::CompactString;
 use csv::StringRecord;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
@@ -10,9 +10,9 @@ use std::{fmt::Write as _, sync::Arc};
 use struct_iterable::Iterable;
 
 use crate::{
-    CodigoDoCredito, CodigoSituacaoTributaria, ColumnFormat, EFDError, EFDResult, ExcelExtension,
-    FieldKind, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, OverflowGuard, TAMANHO_CHAVE,
-    TipoDeCredito, TipoDeOperacao, TipoDoItem, cnpj::formatar_cnpj,
+    Chave, CodigoDoCredito, CodigoSituacaoTributaria, ColumnFormat, EFDError, EFDResult,
+    ExcelExtension, FieldKind, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, OverflowGuard,
+    TipoDeCredito, TipoDeOperacao, TipoDoItem, cnpj::formatar_cnpj, cpf::formatar_cpf,
 };
 
 #[derive(Debug, Clone)]
@@ -717,38 +717,17 @@ impl DocsFiscais {
             &mut self.participante_cpf,
             11,
             |c| c.is_ascii_alphanumeric(),
-            |s| s.format_cpf(),
+            formatar_cpf,
         );
         format_if_needed(
             &mut self.cod_ncm,
             8,
             |c| c.is_ascii_alphanumeric(),
-            |s| s.format_ncm(),
+            |s| format!("{}.{}.{}", &s[0..4], &s[4..6], &s[6..8]),
         );
 
-        let chave = &self.chave_doc;
-        if chave.len() == TAMANHO_CHAVE && chave.bytes().all(|b| b.is_ascii_digit()) {
-            let formatted = format!(
-                "{}-{}-{}.{}.{}/{}-{}-{}-{}-{}.{}.{}-{}.{}.{}-{}",
-                &chave[0..2],
-                &chave[2..6],
-                &chave[6..8],
-                &chave[8..11],
-                &chave[11..14],
-                &chave[14..18],
-                &chave[18..20],
-                &chave[20..22],
-                &chave[22..25],
-                &chave[25..28],
-                &chave[28..31],
-                &chave[31..34],
-                &chave[34..37],
-                &chave[37..40],
-                &chave[40..43],
-                &chave[43..]
-            );
-            self.chave_doc = Arc::from(formatted);
-            //self.verificacao_chave = Arc::from("Válida");
+        if let Some(chave) = Chave::from_raw(&self.chave_doc) {
+            self.chave_doc = Arc::from(chave.formatado());
         }
     }
 }
