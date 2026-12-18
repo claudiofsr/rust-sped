@@ -21,8 +21,8 @@ por zero, `00000000`, `<N/D>` ou qualquer outra coisa. Campo vazio ou ausente: `
 (`Option`) nos tipos numéricos e vazio nos textuais. Trata-se de auditoria fiscal:
 nada pode ser inventado.
 
-Seguir o 
-'GUIA PRATICO DA EFD Contribuicoes - PIS e COFINS',  versão 1.35 ou superior.
+Seguir o
+'GUIA PRATICO DA EFD Contribuicoes - PIS e COFINS', versão 1.35 ou superior.
 
 ## 03. Proibição de Inferências Divergentes e Sobrescritas Indevidas
 Não aplicar inferências que divirjam do que a EFD declara e nunca sobrescrever campos
@@ -73,19 +73,21 @@ Usar o dicionário `MARCAS` e a função `expandir`.
 
 ### Caracteres que causam conflito no navegador ficam isolados: nunca literais no codigo-fonte deste script.
 
+```python
 MARCAS = {
-	"__H1__": chr(35) * 1,
-	"__H2__": chr(35) * 2,
-	"__H3__": chr(35) * 3,
-    "__FENCE__": chr(96) * 3,
-    "__DASH3__": chr(45) * 3,
-    "__EQ3__": chr(61) * 3,
+    "#": chr(35) * 1,
+    "##": chr(35) * 2,
+    "###": chr(35) * 3,
+    "```": chr(96) * 3,
+    "---": chr(45) * 3,
+    "===": chr(61) * 3,
 }
 
 def expandir(texto: str) -> str:
     for marca, valor in MARCAS.items():
         texto = texto.replace(marca, valor)
     return texto
+```
 
 ## 11. Identificar Correlações e Associações Declaradas na EFD
 Correlacionar somente o que os registros declaram:
