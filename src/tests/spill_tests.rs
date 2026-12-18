@@ -3,8 +3,8 @@ use crate::sysmem::{GIB, KIB, MIB};
 use crate::{
     CodigoSituacaoTributaria, TipoDeOperacao,
     structures::{
-        analise_dos_creditos::consolidar_natureza_da_base_de_calculo,
-        consolidacao_cst::consolidar_operacoes_por_cst,
+        analise_dos_creditos::{consolidar_natureza_da_base_de_calculo, finalizar_natureza},
+        consolidacao_cst::{consolidar_operacoes_por_cst, finalizar_cst},
     },
 };
 use indicatif::ProgressDrawTarget;
@@ -92,9 +92,7 @@ fn acumuladores_fundidos_equivalem_a_consolidacao_global() -> EFDResult<()> {
     let (a, b) = docs.split_at(docs.len() / 2);
 
     let mut cst = acumular_cst(a);
-    for (k, v) in acumular_cst(b) {
-        *cst.entry(k).or_default() += v;
-    }
+    mesclar_cst(&mut cst, acumular_cst(b));
     let (_, cst_fundido) = finalizar_cst(cst)?;
 
     let mut nat = acumular_natureza(a);

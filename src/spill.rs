@@ -27,15 +27,13 @@ use crate::{
     AppConfig, BUFFER_CAPACITY, DELIMITER_CHAR, DocsFiscais, EFDError, EFDResult, ExcelExtension,
     ResultExt,
     analyze_all::{
-        escrever_tabelas, imprimir_resumo_periodo, print_arquivos_selecionados, should_keep_record,
-        write_csv,
+        escrever_cabecalho, escrever_tabelas, finalizar_consolidacao, imprimir_resumo_periodo,
+        print_arquivos_selecionados, should_keep_record, write_csv,
     },
     analyze_one_file,
     structures::{
-        analise_dos_creditos::{
-            AcumuladoNatureza, Chaves, Rateio, Valores, acumular_natureza, finalizar_natureza,
-        },
-        consolidacao_cst::{AcumuladoCST, Keys, Values, acumular_cst, finalizar_cst},
+        analise_dos_creditos::{AcumuladoNatureza, Chaves, Rateio, Valores, acumular_natureza},
+        consolidacao_cst::{AcumuladoCST, Keys, Values, acumular_cst, mesclar_cst},
     },
     sysmem::{
         PlanejamentoParalelo, criar_pool_rayon, formatar_bytes, orcamento_utilizavel,
@@ -214,9 +212,8 @@ fn processar_arquivo(
 
     if documentos > 0 && (config.print_csv || config.xlsx_mensal) {
         let consolidacao_mensal = if config.xlsx_mensal {
-            let (_, consolidacao_cst) = finalizar_cst(cst.clone())?;
-            let (_, _, consolidacao_nat) = finalizar_natureza(config, nat.clone())?;
-            Some((consolidacao_cst, consolidacao_nat))
+            let consolidacao = finalizar_consolidacao(config, cst.clone(), nat.clone())?;
+            Some((consolidacao.cst, consolidacao.nat))
         } else {
             None
         };
@@ -397,25 +394,24 @@ fn consolidar_itens(
     for (n, item) in itens.iter().enumerate() {
         let corpo = ler_corpo(&item.agg)?;
 
-        writeln!(write, "EFD {:02}: {}", n + 1, corpo.arquivo)?;
-        writeln!(
+        escrever_cabecalho(
             write,
-            "Período de Apuração: {:02}/{}\n",
-            item.cab.mes, item.cab.ano
+            n + 1,
+            &corpo.arquivo,
+            item.cab.mes,
+            item.cab.ano,
+            &corpo.mensagens,
         )?;
-        write.write_all(corpo.mensagens.as_bytes())?;
 
         let cst_arquivo: AcumuladoCST = corpo.cst.into_iter().collect();
         let nat_arquivo: AcumuladoNatureza = corpo.nat.into();
 
         // Consolidação individual por arquivo (sempre impressa, como no modo normal).
-        let (tabela_cst, _) = finalizar_cst(cst_arquivo.clone())?;
-        let (tabela_nat, tabela_rb, _) = finalizar_natureza(config, nat_arquivo.clone())?;
-        escrever_tabelas(write, tabela_rb, tabela_cst, tabela_nat)?;
+        let consolidacao =
+            finalizar_consolidacao(config, cst_arquivo.clone(), nat_arquivo.clone())?;
+        escrever_tabelas(write, &consolidacao)?;
 
-        for (chave, valor) in cst_arquivo {
-            *cst.entry(chave).or_default() += valor;
-        }
+        mesclar_cst(&mut cst, cst_arquivo);
         nat.mesclar(nat_arquivo);
 
         if let Some(data) = NaiveDate::from_ymd_opt(item.cab.ano, item.cab.mes, 1) {
@@ -425,12 +421,11 @@ fn consolidar_itens(
 
     imprimir_resumo_periodo(&periodos, write)?;
 
-    let (tabela_cst, consolidacao_cst) = finalizar_cst(cst)?;
-    let (tabela_nat, tabela_rb, consolidacao_nat) = finalizar_natureza(config, nat)?;
+    let consolidacao = finalizar_consolidacao(config, cst, nat)?;
 
     // Tabelas globais somente com mais de um arquivo (como no modo normal).
     if itens.len() > 1 {
-        escrever_tabelas(write, tabela_rb, tabela_cst, tabela_nat)?;
+        escrever_tabelas(write, &consolidacao)?;
     }
 
     fs::create_dir_all(dir_saida)?;
@@ -443,8 +438,8 @@ fn consolidar_itens(
         write_xlsx(
             &path_xlsx,
             &[],
-            &consolidacao_cst,
-            &consolidacao_nat,
+            &consolidacao.cst,
+            &consolidacao.nat,
             config.memory_mode,
         )?;
     }

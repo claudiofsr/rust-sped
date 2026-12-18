@@ -232,6 +232,13 @@ where
 
 pub type AcumuladoCST = HashMap<Keys, Values>;
 
+/// Funde `origem` em `destino` somando os valores por chave.
+pub fn mesclar_cst(destino: &mut AcumuladoCST, origem: AcumuladoCST) {
+    for (chave, valor) in origem {
+        *destino.entry(chave).or_default() += valor;
+    }
+}
+
 /// Parcela ADITIVA da consolidação por CST (somas por chave).
 /// Acumuladores de arquivos diferentes podem ser fundidos com `+=` por chave.
 pub fn acumular_cst(linhas: &[DocsFiscais]) -> AcumuladoCST {

@@ -135,3 +135,141 @@ fn write_csv_paralelo_em_ondas_produz_saida_identica_ao_sequencial() -> EFDResul
     assert_eq!(bytes_par, bytes_seq);
     Ok(())
 }
+
+/// Regressão: modo padrão e `--stream` produzem o mesmo resumo e o mesmo CSV
+/// com vários CNPJs (numérico e alfanumérico) e vários períodos fora de ordem.
+#[test]
+fn modo_padrao_e_streaming_produzem_mesma_saida_com_multiplos_cnpjs_e_periodos() -> EFDResult<()> {
+    use encoding_rs::WINDOWS_1252;
+
+    fn massa_ficticia(caminho: &Path) -> EFDResult<String> {
+        let bytes = fs::read(caminho)?;
+        Ok(match String::from_utf8(bytes) {
+            Ok(texto) => texto,
+            Err(erro) => WINDOWS_1252.decode(erro.as_bytes()).0.into_owned(),
+        })
+    }
+
+    /// Troca a raiz do CNPJ do declarante e dos estabelecimentos (DV recalculado)
+    /// e o período de apuração no registro 0000. Demais campos ficam intactos.
+    fn variar(origem: &str, raiz: &str, ini: &str, fim: &str) -> String {
+        const CNPJS: [(&str, usize); 7] = [
+            ("0000", 9),
+            ("0140", 4),
+            ("A010", 2),
+            ("C010", 2),
+            ("D010", 2),
+            ("F010", 2),
+            ("I010", 2),
+        ];
+        let mut saida = String::with_capacity(origem.len());
+        for linha in origem.lines() {
+            let mut campos: Vec<String> = linha.split('|').map(str::to_string).collect();
+            let registro = campos.get(1).map(String::as_str).unwrap_or_default();
+            let eh_0000 = registro == "0000";
+            let indice_cnpj = CNPJS
+                .iter()
+                .find(|(reg, _)| *reg == registro)
+                .map(|(_, indice)| *indice);
+            if eh_0000 && campos.len() > 9 {
+                campos[6] = ini.to_string();
+                campos[7] = fim.to_string();
+            }
+            if let Some(indice) = indice_cnpj
+                && let Some(campo) = campos.get_mut(indice)
+                && campo.len() == 14
+                && campo.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                let mut novo = format!("{raiz}{}", &campo[8..12]).into_bytes();
+                novo.push(crate::calcular_dv_cnpj(&novo));
+                novo.push(crate::calcular_dv_cnpj(&novo));
+                *campo = String::from_utf8(novo).expect("CNPJ ASCII");
+            }
+            saida.push_str(&campos.join("|"));
+            saida.push('\n');
+        }
+        saida
+    }
+
+    let base = std::env::temp_dir().join(format!("efd_padrao_vs_stream_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let dir_in = base.join("inputs");
+    let dir_saida = base.join("novo");
+    fs::create_dir_all(&dir_in)?;
+
+    let origem = massa_ficticia(Path::new("examples/efd_data_random"))?;
+    let arquivos: Vec<PathBuf> = [
+        (
+            "PISCOFINS_202402_01.txt",
+            "11222333",
+            "01022024",
+            "29022024",
+        ),
+        (
+            "PISCOFINS_202401_01.txt",
+            "11222333",
+            "01012024",
+            "31012024",
+        ),
+        (
+            "PISCOFINS_202401_02.txt",
+            "12ABC345",
+            "01012024",
+            "31012024",
+        ),
+    ]
+    .into_iter()
+    .map(|(nome, raiz, ini, fim)| {
+        let caminho = dir_in.join(nome);
+        fs::write(&caminho, variar(&origem, raiz, ini, fim))?;
+        Ok(caminho)
+    })
+    .collect::<EFDResult<_>>()?;
+
+    // Mesmo diretório de saída: os caminhos impressos fazem parte do texto comparado.
+    let cfg_padrao = AppConfig {
+        all_files: arquivos.clone(),
+        output_dir: dir_saida.clone(),
+        print_csv: true,
+        no_excel: true,
+        ..Default::default()
+    };
+    let cfg_stream = AppConfig {
+        all_files: arquivos,
+        output_dir: dir_saida,
+        print_csv: true,
+        no_excel: true,
+        stream: true,
+        concat_csv: true,
+        jobs: Some(2),
+        ..Default::default()
+    };
+
+    let mut log_padrao = Vec::new();
+    executar_programa(&cfg_padrao, &mut log_padrao)?;
+    let csv_padrao = fs::read(cfg_padrao.path_csv())?;
+
+    let mut log_stream = Vec::new();
+    executar_programa(&cfg_stream, &mut log_stream)?;
+    let csv_stream = fs::read(cfg_stream.path_csv())?;
+
+    let _ = fs::remove_dir_all(&base);
+
+    let texto_padrao = String::from_utf8_lossy(&log_padrao).into_owned();
+    let texto_stream = String::from_utf8_lossy(&log_stream).into_owned();
+
+    assert_eq!(texto_padrao, texto_stream);
+    assert!(!csv_padrao.is_empty());
+    assert_eq!(csv_padrao, csv_stream);
+    assert_eq!(
+        texto_padrao
+            .lines()
+            .filter(|l| l.starts_with("EFD 0"))
+            .count(),
+        3
+    );
+    assert!(texto_padrao.contains("Período de Apuração Total (3 arquivos): 01/2024 a 02/2024"));
+    assert!(texto_padrao.contains("11.222.333"));
+    assert!(texto_padrao.contains("12.ABC.345"));
+    Ok(())
+}
