@@ -1,10 +1,11 @@
 //! CNPJ: 12 caracteres alfanuméricos seguidos de 2 dígitos verificadores (NT 2026.004 / Módulo 11).
 
+use super::dv::modulo11;
 use std::{borrow::Borrow, fmt, path::Path, str::FromStr, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{EFDError, EFDResult, ResultExt, dv::modulo11};
+use crate::{EFDError, EFDResult, ResultExt};
 
 const CNPJ_LEN: usize = 14;
 const CNPJ_BASE_LEN: usize = 12;
@@ -269,5 +270,5 @@ impl<'de> Deserialize<'de> for Cnpj {
 }
 
 #[cfg(test)]
-#[path = "tests/cnpj_tests.rs"]
+#[path = "../tests/cnpj_tests.rs"]
 mod cnpj_tests;

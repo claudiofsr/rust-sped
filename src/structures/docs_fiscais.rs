@@ -12,7 +12,7 @@ use struct_iterable::Iterable;
 use crate::{
     Chave, CodigoDoCredito, CodigoSituacaoTributaria, ColumnFormat, EFDError, EFDResult,
     ExcelExtension, FieldKind, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, OverflowGuard,
-    TipoDeCredito, TipoDeOperacao, TipoDoItem, cnpj::formatar_cnpj, cpf::formatar_cpf,
+    TipoDeCredito, TipoDeOperacao, TipoDoItem, formatar_cnpj, formatar_cpf,
 };
 
 #[derive(Debug, Clone)]

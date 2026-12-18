@@ -8,7 +8,8 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Chave, EFDError};
+use super::Chave;
+use crate::EFDError;
 
 /// Modelo oficial de documento fiscal eletrônico ou convencional (Tabela 4.1.1 SPED / DF-e).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -369,5 +370,5 @@ impl fmt::Display for ModeloDoc {
 }
 
 #[cfg(test)]
-#[path = "tests/modelo_doc_tests.rs"]
+#[path = "../tests/modelo_doc_tests.rs"]
 mod modelo_doc_tests;

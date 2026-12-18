@@ -161,6 +161,63 @@ rm -f ~/.zcompdump*(N) ~/.cache/zcompdump*(N)
 exec zsh
 ```
 
+## Estrutura do projeto
+
+```text
+efd-contribuicoes/
+├── Cargo.toml                   # Manifesto do pacote e dependências
+├── MANDAMENTOS.md               # Diretrizes de sigilo, fidelidade e testes
+├── README.md                    # Documentação de uso e arquitetura
+├── benchmark.py                 # Benchmark unificado e validação semântica de CSV
+├── update_completions.sh        # Geração/instalação de autocompletar para shells
+├── examples/
+│   ├── run.rs                   # Exemplo executável de uso da biblioteca
+│   └── efd_data_random          # Massa fictícia para testes integrados
+└── src/
+    ├── main.rs                  # Ponto de entrada CLI e configuração de log
+    ├── lib.rs                   # Fachada pública da biblioteca
+    ├── args.rs                  # Definição dos argumentos CLI (`clap`) e `-X`
+    ├── config.rs                # `AppConfig`: busca de arquivos, range e flags
+    ├── error.rs                 # `EFDError` e `EFDResult` com rastreamento de origem
+    ├── sped_file.rs             # `SpedFile`, `SpedRecord` e enums dos Blocos 0..9
+    ├── parser.rs                # Despacho e parsing das linhas SPED por registro
+    ├── extractor.rs             # Correlação PIS/COFINS e construção de `DocsFiscais`
+    ├── analyze_one.rs           # Leitura paralela em blocos de 1 MiB e análise de 1 EFD
+    ├── analyze_all.rs           # Orquestração padrão (lote) e escrita XLSX/CSV
+    ├── spill.rs                 # Modo `--stream` com checkpoints em disco (`novo/spill/`)
+    ├── keys.rs                  # Modo `-k`/`--keys` e particionamento por `ModeloDoc`
+    ├── sysmem.rs                # Detecção de RAM (cgroup) e planejamento paralelo (90%)
+    ├── tabelas.rs               # Tabelas SPED: CST, Natureza BC, CFOP, Crédito Presumido
+    ├── traits.rs                # Traits de parsing, Decimal/Float e agregações
+    ├── utils.rs                 # Helpers genéricos de formatação, Rayon e testes
+    ├── macros.rs                # Macros auxiliares para registros e traits
+    ├── regex.rs                 # `RegexSet` para classificação de colunas no Excel
+    ├── fiscal/                  # Núcleo de tipos-valor fiscais (stack `Copy` + `serde`)
+    │   ├── mod.rs               # Reexportações públicas do domínio fiscal
+    │   ├── dv.rs                # Núcleo único Módulo 11 (encapsulado em `fiscal`)
+    │   ├── cnpj.rs              # `Cnpj` numérico/alfanumérico, `ToCNPJ` e formatação
+    │   ├── cpf.rs               # `Cpf` numérico/alfanumérico e formatação
+    │   ├── chave.rs             # `Chave` de 44 caracteres (NT 2026.004) e propriedades
+    │   └── modelo_doc.rs        # `ModeloDoc`: catálogo oficial Tabela 4.1.1 / DF-e
+    ├── excel/                   # Exportação XLSX compatível com Excel
+    │   ├── mod.rs               # Reexportações da camada Excel
+    │   ├── all_data.rs          # Orquestração paralela (`InMemory`) e sequencial
+    │   ├── auto_fit.rs          # Medição paralela zero-alloc de larguras de coluna
+    │   ├── format.rs            # `FormatRegistry`, `FormatKey`, `RowStyle`, `SheetType`
+    │   ├── memory_mode.rs       # `ExcelMemoryMode` (`constant-memory`, `low-memory`, `in-memory`)
+    │   ├── overflow_guard.rs    # Bloqueio visual de transbordamento em passagem única
+    │   └── writer.rs            # Montagem das planilhas e preservação de `<cols>`
+    ├── structures/              # Estruturas analíticas e de consolidação
+    │   ├── mod.rs               # Reexportações de `structures`
+    │   ├── sped_context.rs      # Tabelas do Bloco 0 compartilhadas via `Arc<str>`
+    │   ├── docs_fiscais.rs      # `DocsFiscais`, exportação CSV e escrita direta XLSX
+    │   ├── consolidacao_cst.rs  # Consolidação das operações por CST
+    │   ├── analise_dos_creditos.rs   # Análise dos créditos por Natureza da BC e rateio
+    │   └── receita_bruta_segregada.rs # Apuração da receita bruta para rateio
+    ├── blocos/                  # Definições e parsers dos registros dos Blocos 0..9
+    └── tests/                   # Suítes automatizadas e de regressão (`#[path]`)
+```
+
 ## Desenvolvimento
 
 ```console

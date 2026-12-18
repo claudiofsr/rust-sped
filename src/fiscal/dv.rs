@@ -5,7 +5,7 @@
 //! para a esquerda, resto < 2 => 0, senão 11 - resto.
 
 /// Dígito verificador módulo 11 de `base`, com pesos na ordem direita -> esquerda.
-pub(crate) fn modulo11(base: &[u8], pesos: impl IntoIterator<Item = u32>) -> u32 {
+pub(super) fn modulo11(base: &[u8], pesos: impl IntoIterator<Item = u32>) -> u32 {
     let soma: u32 = base
         .iter()
         .rev()
@@ -17,5 +17,5 @@ pub(crate) fn modulo11(base: &[u8], pesos: impl IntoIterator<Item = u32>) -> u32
 }
 
 #[cfg(test)]
-#[path = "tests/dv_tests.rs"]
+#[path = "../tests/dv_tests.rs"]
 mod dv_tests;

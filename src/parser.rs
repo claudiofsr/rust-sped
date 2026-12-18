@@ -1,4 +1,4 @@
-use crate::{DELIMITER_CHAR, EFDResult, blocos::*, dispatch_sped_parsers, model::*};
+use crate::{DELIMITER_CHAR, EFDResult, blocos::*, dispatch_sped_parsers, sped_file::*};
 use std::path::Path;
 
 /// A trait for parsing different types of SPED records.

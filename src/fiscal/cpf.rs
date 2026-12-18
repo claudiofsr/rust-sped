@@ -1,10 +1,11 @@
 //! CPF: 9 caracteres seguidos de 2 dígitos verificadores (Módulo 11 com pesos crescentes 2..).
 
+use super::dv::modulo11;
 use std::{borrow::Borrow, fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{EFDError, EFDResult, dv::modulo11};
+use crate::{EFDError, EFDResult};
 
 const CPF_LEN: usize = 11;
 const CPF_BASE_LEN: usize = 9;
@@ -185,5 +186,5 @@ impl<'de> Deserialize<'de> for Cpf {
 }
 
 #[cfg(test)]
-#[path = "tests/cpf_tests.rs"]
+#[path = "../tests/cpf_tests.rs"]
 mod cpf_tests;

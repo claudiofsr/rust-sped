@@ -7,7 +7,8 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{Cnpj, EFDError, EFDResult, ModeloDoc, dv::modulo11};
+use super::{Cnpj, ModeloDoc, dv::modulo11};
+use crate::{EFDError, EFDResult};
 
 pub const TAMANHO_CHAVE: usize = 44;
 
@@ -397,5 +398,5 @@ pub fn contem_chave(s: &str, filtro: &HashSet<Chave>) -> bool {
 }
 
 #[cfg(test)]
-#[path = "tests/chave_tests.rs"]
+#[path = "../tests/chave_tests.rs"]
 mod chave_tests;
