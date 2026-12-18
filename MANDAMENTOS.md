@@ -21,6 +21,9 @@ por zero, `00000000`, `<N/D>` ou qualquer outra coisa. Campo vazio ou ausente: `
 (`Option`) nos tipos numéricos e vazio nos textuais. Trata-se de auditoria fiscal:
 nada pode ser inventado.
 
+Seguir o 
+'GUIA PRATICO DA EFD Contribuicoes - PIS e COFINS',  versão 1.35 ou superior.
+
 ## 03. Proibição de Inferências Divergentes e Sobrescritas Indevidas
 Não aplicar inferências que divirjam do que a EFD declara e nunca sobrescrever campos
 cadastrais com informação fantasiosa, imprecisa ou incorreta. As consultas a 0140, 0150,
@@ -99,7 +102,7 @@ não estejam declaradas nela.
 
 ## 12. Struct e Enum com Serde; Sem macro! nas Construções
 Adotar `struct` e `enum` com `serde` em todo o projeto e evitar `macro!` em suas
-construções.
+construções. Excessao: src/structures
 
 ## 13. Execução Direta de Alterações via fixnn.py (nn: 01, 02, 03, ...)
 Ao executar `./fix01.py` (02, 03, em diante) em `~/Documents/Rust/projects/efd_contribuicoes`,
