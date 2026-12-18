@@ -1,10 +1,12 @@
 use super::*;
 use crate::{
-    AnaliseDosCreditos, CodigoSituacaoTributaria, ConsolidacaoCST, DocsFiscais, MesesDoAno,
-    NaturezaBaseCalculo, TipoDeCredito, TipoDeOperacao,
+    AnaliseDosCreditos, CodigoSituacaoTributaria, ConsolidacaoCST, DocsFiscais, EFDResult,
+    ExcelExtension, ExcelMemoryMode, FONT_SIZE, HEADER_FONT_SIZE, MesesDoAno, NaturezaBaseCalculo,
+    SheetType, TipoDeCredito, TipoDeOperacao, get_format_key, write_xlsx,
 };
 use chrono::NaiveDate;
 use rust_decimal_macros::dec;
+use std::sync::Arc;
 
 #[test]
 fn largura_texto_e_chave_44_digitos() {
@@ -15,15 +17,36 @@ fn largura_texto_e_chave_44_digitos() {
 #[test]
 fn largura_numero_arredonda_e_formata_milhar_e_sinal() {
     assert!(
-        (largura_numero(999.999, FormatKey::Value) - 50.0 / *PIXELS_POR_DIGITO_CALIBRI_11).abs()
+        (largura_numero(
+            999.999,
+            ColumnFormat::Number {
+                casas: 2,
+                milhar: true
+            }
+        ) - 50.0 / *PIXELS_POR_DIGITO_CALIBRI_11)
+            .abs()
             < 1e-9
     );
     assert!(
-        (largura_numero(-1234.5, FormatKey::Value) - 55.0 / *PIXELS_POR_DIGITO_CALIBRI_11).abs()
+        (largura_numero(
+            -1234.5,
+            ColumnFormat::Number {
+                casas: 2,
+                milhar: true
+            }
+        ) - 55.0 / *PIXELS_POR_DIGITO_CALIBRI_11)
+            .abs()
             < 1e-9
     );
     assert!(
-        (largura_numero(1.65, FormatKey::Aliquota) - 39.0 / *PIXELS_POR_DIGITO_CALIBRI_11).abs()
+        (largura_numero(
+            1.65,
+            ColumnFormat::Number {
+                casas: 4,
+                milhar: false
+            }
+        ) - 39.0 / *PIXELS_POR_DIGITO_CALIBRI_11)
+            .abs()
             < 1e-9
     );
 }
@@ -66,13 +89,12 @@ fn medir_larguras_cobre_docs_cst_e_analise_com_dados_ficticios() {
     };
 
     let headers = DocsFiscais::get_headers();
-    let configs: Vec<(u16, FormatKey)> = headers
+    let configs: Vec<ColumnFormat> = headers
         .iter()
-        .enumerate()
-        .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ItensDocsFiscais)))
+        .map(|&name| get_format_key(name, SheetType::ItensDocsFiscais).coluna_format())
         .collect();
 
-    let larguras = medir_larguras(&[doc], headers, &configs).unwrap();
+    let larguras = medir_larguras(&[doc], headers, &configs, FONT_SIZE, HEADER_FONT_SIZE).unwrap();
     assert_eq!(larguras.len(), headers.len());
     assert!(
         larguras
@@ -98,12 +120,18 @@ fn medir_larguras_cobre_docs_cst_e_analise_com_dados_ficticios() {
         valor_cofins: dec!(76.00),
     };
     let cst_headers = ConsolidacaoCST::get_headers();
-    let cst_configs: Vec<(u16, FormatKey)> = cst_headers
+    let cst_configs: Vec<ColumnFormat> = cst_headers
         .iter()
-        .enumerate()
-        .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ConsolidacaoCST)))
+        .map(|&name| get_format_key(name, SheetType::ConsolidacaoCST).coluna_format())
         .collect();
-    let cst_larguras = medir_larguras(&[cst_row], cst_headers, &cst_configs).unwrap();
+    let cst_larguras = medir_larguras(
+        &[cst_row],
+        cst_headers,
+        &cst_configs,
+        FONT_SIZE,
+        HEADER_FONT_SIZE,
+    )
+    .unwrap();
     assert_eq!(cst_larguras.len(), cst_headers.len());
 
     let nat_row = AnaliseDosCreditos {
@@ -121,12 +149,18 @@ fn medir_larguras_cobre_docs_cst_e_analise_com_dados_ficticios() {
         ..Default::default()
     };
     let nat_headers = AnaliseDosCreditos::get_headers();
-    let nat_configs: Vec<(u16, FormatKey)> = nat_headers
+    let nat_configs: Vec<ColumnFormat> = nat_headers
         .iter()
-        .enumerate()
-        .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::AnaliseCreditos)))
+        .map(|&name| get_format_key(name, SheetType::AnaliseCreditos).coluna_format())
         .collect();
-    let nat_larguras = medir_larguras(&[nat_row], nat_headers, &nat_configs).unwrap();
+    let nat_larguras = medir_larguras(
+        &[nat_row],
+        nat_headers,
+        &nat_configs,
+        FONT_SIZE,
+        HEADER_FONT_SIZE,
+    )
+    .unwrap();
     assert_eq!(nat_larguras.len(), nat_headers.len());
 }
 
@@ -250,16 +284,95 @@ fn curto_circuito_width_max_e_validacao_de_colunas() {
     };
 
     let headers = DocsFiscais::get_headers();
-    let configs: Vec<(u16, FormatKey)> = headers
+    let configs: Vec<ColumnFormat> = headers
         .iter()
-        .enumerate()
-        .map(|(i, &name)| (i as u16, get_format_key(name, SheetType::ItensDocsFiscais)))
+        .map(|&name| get_format_key(name, SheetType::ItensDocsFiscais).coluna_format())
         .collect();
 
-    let larguras = medir_larguras(&[gigante, pequeno], headers, &configs).unwrap();
+    let larguras = medir_larguras(
+        &[gigante, pequeno],
+        headers,
+        &configs,
+        FONT_SIZE,
+        HEADER_FONT_SIZE,
+    )
+    .unwrap();
     let idx_descr = headers
         .iter()
         .position(|&h| h == "Descrição do Item")
         .unwrap();
     assert!((larguras[idx_descr] - WIDTH_MAX).abs() < 1e-9);
+}
+
+#[test]
+fn write_xlsx_aplica_row_style_e_overflow_guard_nos_tres_modos() -> EFDResult<()> {
+    let base = std::env::temp_dir().join(format!("efd_xlsx_styles_{}", std::process::id()));
+    std::fs::create_dir_all(&base)?;
+
+    let doc = DocsFiscais {
+        linhas: 2,
+        arquivo_efd: Arc::from("ficticio.txt"),
+        estabelecimento_cnpj: Arc::from("00.000.000/0001-91"),
+        estabelecimento_nome: Arc::from("EMPRESA FICTICIA LTDA"),
+        participante_nome: Arc::from("NOME LONGO PARA TESTAR BLOQUEIO DE TRANSBORDAMENTO"),
+        descr_item: Arc::from("ITEM COM DESCRICAO EXTENSA"),
+        valor_item: Some(dec!(100.00)),
+        ..Default::default()
+    };
+    let cst = ConsolidacaoCST {
+        cnpj_base: "00.000.000".into(),
+        ano: Some(2024),
+        trimestre: Some(1),
+        cst: Some(CodigoSituacaoTributaria::TotalReceitasSaidas),
+        valor_item: dec!(100.00),
+        ..Default::default()
+    };
+    let nat = [
+        AnaliseDosCreditos {
+            cnpj_base: "00.000.000".into(),
+            ano: Some(2024),
+            trimestre: Some(1),
+            natureza_bc: Some(NaturezaBaseCalculo::BaseSomaValorTotal),
+            valor_bc: dec!(100.00),
+            ..Default::default()
+        },
+        AnaliseDosCreditos {
+            cnpj_base: "00.000.000".into(),
+            ano: Some(2024),
+            trimestre: Some(1),
+            natureza_bc: Some(NaturezaBaseCalculo::CreditoAposDescontosPis),
+            valor_bc: dec!(1.65),
+            ..Default::default()
+        },
+        AnaliseDosCreditos {
+            cnpj_base: "00.000.000".into(),
+            ano: Some(2024),
+            trimestre: Some(1),
+            natureza_bc: Some(NaturezaBaseCalculo::SaldoDisponivelPis),
+            valor_bc: dec!(1.65),
+            ..Default::default()
+        },
+    ];
+
+    for (i, modo) in [
+        ExcelMemoryMode::InMemory,
+        ExcelMemoryMode::LowMemory,
+        ExcelMemoryMode::ConstantMemory,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let caminho = base.join(format!("estilos_{i}.xlsx"));
+        write_xlsx(
+            &caminho,
+            std::slice::from_ref(&doc),
+            std::slice::from_ref(&cst),
+            &nat,
+            modo,
+        )?;
+        assert!(caminho.is_file() && std::fs::metadata(&caminho)?.len() > 0);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
 }

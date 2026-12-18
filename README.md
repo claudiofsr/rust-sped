@@ -35,6 +35,7 @@ Para apenas compilar, use `cargo build --release`. O binário fica em `target/re
 Execute o programa no diretório que contém os arquivos SPED.
 
 ```console
+efd-contribuicoes -X              # exibe exemplos completos e típicos de uso
 efd-contribuicoes -f              # lista e numera os arquivos encontrados
 efd-contribuicoes -r 1            # analisa o arquivo nº 1
 efd-contribuicoes -r 1 12         # analisa os arquivos de 1 a 12
@@ -67,6 +68,7 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 | `-c`, `--clear-terminal` | Limpa a tela antes da análise |
 | `-d`, `--debug` | Exibe mensagens de depuração |
 | `-g`, `--generate SHELL` | Gera o script de autocompletar |
+| `-X`, `--exemplos` | Exibe exemplos completos e típicos de uso (dados fictícios) |
 | `-h`, `--help` | Exibe a ajuda resumida (`-h`) ou detalhada (`--help`) |
 | `-V`, `--version` | Exibe a versão |
 

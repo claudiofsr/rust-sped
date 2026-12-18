@@ -34,24 +34,75 @@ const APPLET_TEMPLATE: &str = "\
 {before-help}{about-with-newline}{author-with-newline}
 Uso: {usage}
 
-{all-args}{after-help}";
+{all-args}";
 
-const EXEMPLOS_USO: &str = "\
-Exemplos:
-  efd-contribuicoes -f
-      Lista e numera os arquivos SPED EFD do diretório atual.
-  efd-contribuicoes -cr 1 3
-      Limpa a tela, analisa os arquivos 1 a 3 e gera o Excel.
-  efd-contribuicoes -r 1 12 -pn
-      Gera somente o CSV.
-  efd-contribuicoes -psr 4 6 --concat-csv
-      Processa em streaming e gera o CSV único consolidado.
-  efd-contribuicoes -kor 1 12
-      Grava em `novo/chaves.txt` as chaves das operações de crédito.
-  efd-contribuicoes -kyor 1 3
-      Separa as chaves por tipo, com 999 linhas por arquivo.
-  efd-contribuicoes -kor 1 3 -y 5000
-      Separa as chaves por tipo, com 5000 linhas por arquivo.";
+const EXEMPLOS_COMPLETOS: &str = "\
+EXEMPLOS TÍPICOS E COMPLETOS DE USO (dados fictícios)
+
+1) Descoberta e listagem dos arquivos SPED encontrados (`-f`):
+   # Lista e numera os arquivos `PISCOFINS_*.txt` (inclusive em subdiretórios):
+   efd-contribuicoes -f
+
+2) Análise padrão e geração de Excel / CSV (`-r`, `-p`, `-n`, `-c`):
+   # Analisa apenas o arquivo nº 1 e gera `novo/Info do Contribuinte EFD Contribuicoes.xlsx`:
+   efd-contribuicoes -r 1
+
+   # Limpa a tela, analisa os arquivos de 1 a 3 e gera Excel:
+   efd-contribuicoes -cr 1 3
+
+   # Analisa de 1 a 12 gerando Excel e CSV (delimitador `|`):
+   efd-contribuicoes -r 1 12 -p
+
+   # Gera somente o CSV, sem planilha Excel (`-pn`):
+   efd-contribuicoes -r 1 12 -pn
+
+3) Filtros de operação e rateio da receita bruta (`-e`, `-o`, `-t`):
+   # Retém nos detalhes e nas chaves apenas operações geradoras de crédito (`-o`):
+   efd-contribuicoes -r 1 12 -o
+
+   # Remove operações de saída dos detalhes e das chaves (`-e`):
+   efd-contribuicoes -r 1 12 -e
+
+   # Exclui saídas e exclui o CST 49 do rateio da receita bruta (considera CST 01 a 09):
+   efd-contribuicoes -r 1 12 -et
+
+4) Extração de chaves de acesso de 44 dígitos (`-k`, `-y`):
+   # Grava arquivo único `novo/chaves.txt` apenas das operações de crédito:
+   efd-contribuicoes -kor 1 12
+
+   # Separa por tipo (NFe, CTe, MDFe, NFCe, CTeOS, OUTROS) com até 999 linhas por parte:
+   efd-contribuicoes -kyor 1 3
+
+   # Separa por tipo definindo o limite de 5000 linhas por arquivo:
+   efd-contribuicoes -kor 1 3 -y 5000
+
+   # Extrai chaves respeitando o orçamento de RAM e `--jobs`:
+   efd-contribuicoes -ksr 1 12 -j 4
+
+5) Modo streaming para grandes volumes (`-s`, `--xlsx-mensal`, `--concat-csv`):
+   # Processa em streaming gerando o Excel consolidado (ou por CNPJ base, se exceder RAM):
+   efd-contribuicoes -sr 1 100
+
+   # Gera CSVs parciais em `novo/spill/` e concatena no CSV final único em `novo/`:
+   efd-contribuicoes -psr 4 6 --concat-csv
+
+   # Gera um Excel completo por arquivo EFD em `novo/spill/`, sem Excel consolidado:
+   efd-contribuicoes -sr 1 100 --xlsx-mensal -n
+
+6) Estratégia de memória do Excel, paralelismo e depuração (`-m`, `-j`, `--mem-factor`, `-d`):
+   # Grava linhas progressivamente em disco (menor uso de RAM no Excel):
+   efd-contribuicoes -r 1 12 -m constant-memory
+
+   # Monta abas em memória em paralelo (mais rápido; opções: constant-memory | low-memory | in-memory):
+   efd-contribuicoes -r 1 12 -m in-memory
+
+   # Limita workers paralelos e calibra fator de estimativa de RAM, com log de depuração:
+   efd-contribuicoes -dr 1 12 -j 4 --mem-factor 8
+
+7) Integração com `read-xml` e `join_with_assignments` (cruzamento fiscal):
+   efd-contribuicoes -r 1 12 -pn
+   read-xml -catrb --collapse-spaces
+   join_with_assignments -1 \"novo/Info do Contribuinte EFD Contribuicoes.csv\" -2 \"Info da Receita sobre o Contribuinte.csv\" -c true -p true";
 
 // Seções da ajuda, exibidas na ordem em que aparecem em `Arguments`.
 const SELECAO: &str = "Seleção de arquivos";
@@ -72,7 +123,6 @@ const GERAL: &str = "Geral";
     Os relatórios em Excel e CSV são gravados em `novo/`.",
     override_usage = concat!(env!("CARGO_PKG_NAME"), " [OPÇÕES]"),
     help_template = APPLET_TEMPLATE,
-    after_help = EXEMPLOS_USO,
     styles = get_styles(),
     max_term_width = 100,
     disable_help_flag = true,
@@ -208,6 +258,10 @@ pub struct Arguments {
     )]
     pub generator: Option<Shell>,
 
+    /// Exibe exemplos típicos e completos de uso (dados fictícios).
+    #[arg(short = 'X', long = "exemplos", help_heading = GERAL)]
+    pub exemplos: bool,
+
     /// Exibe a ajuda (`-h` resumida, `--help` detalhada).
     #[arg(short = 'h', long = "help", action = ArgAction::Help, help_heading = GERAL)]
     pub ajuda: Option<bool>,
@@ -342,6 +396,17 @@ impl Arguments {
         let mut cmd = Arguments::command();
         cmd.print_help()?;
         Ok(())
+    }
+
+    /// Formata os exemplos completos de uso com cabeçalho da aplicação.
+    pub fn formatar_exemplos() -> String {
+        format!(
+            "{} v{} — analisador de arquivos SPED EFD Contribuições (PIS/Pasep e Cofins)\n{}\n\n{}\n",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            env!("CARGO_PKG_AUTHORS"),
+            EXEMPLOS_COMPLETOS,
+        )
     }
 }
 

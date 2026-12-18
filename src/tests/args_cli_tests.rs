@@ -101,14 +101,32 @@ fn keys_lines_opcional_suporta_cluster_kyopnr_e_valor_explicito() {
     assert!(Arguments::try_parse_norm(["efd", "-kopnr", "1", "3", "-y", "0"]).is_err());
 }
 
-/// cargo test -- --show-output help_curto
+/// cargo test -- --show-output help_e_exemplos
 #[test]
-fn help_curto_inclui_exemplos_caracteristicos() {
-    let help = Arguments::command().render_help().to_string();
-    println!("help: {help}");
-    assert!(help.contains("Exemplos:"));
-    assert!(help.contains("-kyor 1 3"));
-    assert!(help.contains("-y 5000"));
+fn help_omite_exemplos_e_flag_exemplos_exibe_casos_completos() {
+    let short_help = Arguments::command().render_help().to_string();
+    let long_help = Arguments::command().render_long_help().to_string();
+    assert!(!short_help.contains("Exemplos:"));
+    assert!(!long_help.contains("efd-contribuicoes -cr 1 3"));
+    assert!(short_help.contains("-X, --exemplos"));
+
+    let exemplos = Arguments::formatar_exemplos();
+    for trecho in [
+        "efd-contribuicoes v",
+        "EXEMPLOS TÍPICOS E COMPLETOS DE USO (dados fictícios)",
+        "-kyor 1 3",
+        "-y 5000",
+        "--concat-csv",
+        "constant-memory",
+        "join_with_assignments",
+    ] {
+        assert!(exemplos.contains(trecho), "ausente em -X: {trecho}");
+    }
+
+    let curto = Arguments::try_parse_from(["efd", "-X"]).unwrap();
+    let longo = Arguments::try_parse_from(["efd", "--exemplos"]).unwrap();
+    let padrao = Arguments::try_parse_from(["efd", "-f"]).unwrap();
+    assert!(curto.exemplos && longo.exemplos && !padrao.exemplos);
 }
 
 /// O nome do executável vem do `Cargo.toml` e usa hífen.

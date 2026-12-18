@@ -82,6 +82,11 @@ fn main() -> ExitCode {
 fn run(args: &Arguments) -> EFDResult<()> {
     args.start()?;
 
+    if args.exemplos {
+        print!("{}", Arguments::formatar_exemplos());
+        return Ok(());
+    }
+
     let timer = ExecutionTime::start();
     let mut buffer = Vec::new();
 

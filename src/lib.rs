@@ -5,8 +5,7 @@ mod blocos;
 mod cnpj;
 mod config;
 mod error;
-mod excel_format;
-mod excel_worksheets;
+mod excel;
 mod extractor;
 mod keys;
 mod macros;
@@ -25,8 +24,8 @@ use rust_decimal_macros::dec;
 
 pub use self::{
     analyze_all::*, analyze_one::*, args::*, blocos::*, cnpj::ToCNPJ, config::*, error::*,
-    excel_format::*, excel_worksheets::*, extractor::*, keys::*, model::*, parser::*, regex::*,
-    structures::*, tabelas::*, traits::*, utils::*,
+    excel::*, extractor::*, keys::*, model::*, parser::*, regex::*, structures::*, tabelas::*,
+    traits::*, utils::*,
 };
 
 // Definição da tolerância para comparações de ponto flutuante.

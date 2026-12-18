@@ -1,38 +1,56 @@
 use super::*;
+use crate::{WIDTH_MAX, WIDTH_MIN};
 
 #[test]
 fn formato_valor_deriva_duas_casas_com_milhar() {
-    let f = FormatoNumerico::from_num_format("#,##0.00").unwrap();
-    assert_eq!(f.casas, 2);
-    assert!(f.milhar);
-    assert_eq!(f.meio_ulp.to_bits(), 0.005f64.to_bits());
+    assert_eq!(
+        ColumnFormat::from_num_format("#,##0.00"),
+        Some(ColumnFormat::Number {
+            casas: 2,
+            milhar: true,
+        })
+    );
 }
 
 #[test]
 fn formato_aliquota_deriva_quatro_casas_sem_milhar() {
-    let f = FormatoNumerico::from_num_format("0.0000").unwrap();
-    assert_eq!(f.casas, 4);
-    assert!(!f.milhar);
-    assert_eq!(f.meio_ulp.to_bits(), 0.00005f64.to_bits());
+    assert_eq!(
+        ColumnFormat::from_num_format("0.0000"),
+        Some(ColumnFormat::Number {
+            casas: 4,
+            milhar: false,
+        })
+    );
 }
 
 #[test]
 fn formato_de_data_nao_tem_geometria_numerica() {
-    assert_eq!(FormatoNumerico::from_num_format("dd/mm/yyyy"), None);
+    assert_eq!(ColumnFormat::from_num_format("dd/mm/yyyy"), None);
 }
 
 #[test]
 fn chaves_numericas_expoem_a_geometria_derivada() {
-    let valor = FormatKey::Value.formato_numerico().unwrap();
-    assert_eq!((valor.casas, valor.milhar), (2, true));
-    let aliquota = FormatKey::Aliquota.formato_numerico().unwrap();
-    assert_eq!((aliquota.casas, aliquota.milhar), (4, false));
+    assert_eq!(
+        FormatKey::Value.coluna_format(),
+        ColumnFormat::Number {
+            casas: 2,
+            milhar: true,
+        }
+    );
+    assert_eq!(
+        FormatKey::Aliquota.coluna_format(),
+        ColumnFormat::Number {
+            casas: 4,
+            milhar: false,
+        }
+    );
+    assert_eq!(FormatKey::Date.coluna_format(), ColumnFormat::Date);
 }
 
 #[test]
-fn chaves_sem_formato_numerico_retornam_none() {
-    for chave in [FormatKey::Default, FormatKey::Center, FormatKey::Date] {
-        assert!(chave.formato_numerico().is_none(), "{chave:?}");
+fn chaves_nao_numericas_retornam_texto() {
+    for chave in [FormatKey::Default, FormatKey::Center] {
+        assert_eq!(chave.coluna_format(), ColumnFormat::Text, "{chave:?}");
     }
 }
 
@@ -77,7 +95,6 @@ fn registro_do_cabecalho_deriva_de_get_headers_para_cada_tipo() {
     confere::<ConsolidacaoCST>();
     confere::<AnaliseDosCreditos>();
 
-    // Colunas das quais o restante do código depende pelo nome.
     let docs = DocsFiscais::header_record();
     for nome in ["Linhas", "Chave do Documento"] {
         assert!(docs.iter().any(|coluna| coluna == nome), "{nome}");

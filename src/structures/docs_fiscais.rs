@@ -10,9 +10,9 @@ use std::{fmt::Write as _, sync::Arc};
 use struct_iterable::Iterable;
 
 use crate::{
-    CodigoDoCredito, CodigoSituacaoTributaria, EFDError, EFDResult, ExcelExtension,
-    IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, TAMANHO_CHAVE, TipoDeCredito,
-    TipoDeOperacao, TipoDoItem, cnpj::formatar_cnpj,
+    CodigoDoCredito, CodigoSituacaoTributaria, ColumnFormat, EFDError, EFDResult, ExcelExtension,
+    FieldKind, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, OverflowGuard, TAMANHO_CHAVE,
+    TipoDeCredito, TipoDeOperacao, TipoDoItem, cnpj::formatar_cnpj,
 };
 
 #[derive(Debug, Clone)]
@@ -241,9 +241,10 @@ impl ExcelExtension for DocsFiscais {
         &self,
         worksheet: &mut Worksheet,
         row: u32,
+        kinds: &[ColumnFormat],
         buf: &mut String,
     ) -> EFDResult<bool> {
-        self.escrever_linha_excel_direta(worksheet, row, buf)?;
+        self.escrever_linha_excel_direta(worksheet, row, kinds, buf)?;
         Ok(true)
     }
 }
@@ -326,6 +327,108 @@ fn formatar_decimal_csv(decimal: Decimal, buf: &mut String) {
     let _ = write!(buf, "{}", decimal.normalize());
     if !buf.contains('.') {
         buf.push_str(".0");
+    }
+}
+
+/// Escritor direto para `DocsFiscais` com bloqueio de transbordamento em passagem única.
+struct DiretaWriter<'a> {
+    worksheet: &'a mut Worksheet,
+    row: u32,
+    col: u16,
+    guard: OverflowGuard,
+    kinds: &'a [ColumnFormat],
+}
+
+impl<'a> DiretaWriter<'a> {
+    fn new(worksheet: &'a mut Worksheet, row: u32, kinds: &'a [ColumnFormat]) -> Self {
+        Self {
+            worksheet,
+            row,
+            col: 0,
+            guard: OverflowGuard::new(),
+            kinds,
+        }
+    }
+
+    #[inline]
+    fn esquerda_texto(&self) -> bool {
+        self.col > 0 && self.kinds.get(usize::from(self.col - 1)) == Some(&ColumnFormat::Text)
+    }
+
+    fn write_str(&mut self, s: &str) -> EFDResult<()> {
+        let kind = FieldKind::from_str_value(s);
+        if self.guard.bloquear(self.esquerda_texto(), kind) {
+            self.worksheet.write_string(self.row, self.col, " ")?;
+        } else if !s.is_empty() {
+            self.worksheet.write_string(self.row, self.col, s)?;
+        }
+        self.col += 1;
+        Ok(())
+    }
+
+    fn write_str_opt(&mut self, s_opt: Option<&str>) -> EFDResult<()> {
+        match s_opt {
+            Some(s) => self.write_str(s),
+            None => self.write_str(""),
+        }
+    }
+
+    fn write_fmt_opt<T, F>(&mut self, opt: Option<T>, buf: &mut String, fill: F) -> EFDResult<()>
+    where
+        F: FnOnce(T, &mut String),
+    {
+        match opt {
+            Some(v) => {
+                buf.clear();
+                fill(v, buf);
+                self.write_str(buf.as_str())
+            }
+            None => self.write_str(""),
+        }
+    }
+
+    fn write_number_opt(&mut self, val_opt: Option<f64>) -> EFDResult<()> {
+        let kind = if val_opt.is_some() {
+            FieldKind::Other
+        } else {
+            FieldKind::Empty
+        };
+        if self.guard.bloquear(self.esquerda_texto(), kind) {
+            self.worksheet.write_string(self.row, self.col, " ")?;
+        } else if let Some(v) = val_opt {
+            self.worksheet.write_number(self.row, self.col, v)?;
+        }
+        self.col += 1;
+        Ok(())
+    }
+
+    fn write_decimal_opt(&mut self, val_opt: Option<Decimal>) -> EFDResult<()> {
+        let float_opt = match val_opt {
+            Some(d) => Some(d.to_f64().ok_or_else(|| {
+                EFDError::Other("Decimal fora do intervalo numérico do Excel".into())
+            })?),
+            None => None,
+        };
+        self.write_number_opt(float_opt)
+    }
+
+    fn write_date_opt(&mut self, data_opt: Option<NaiveDate>) -> EFDResult<()> {
+        let kind = if data_opt.is_some() {
+            FieldKind::Other
+        } else {
+            FieldKind::Empty
+        };
+        if self.guard.bloquear(self.esquerda_texto(), kind) {
+            self.worksheet.write_string(self.row, self.col, " ")?;
+        } else if let Some(d) = data_opt {
+            let ano = u16::try_from(d.year()).map_err(|_| {
+                EFDError::Other(format!("Ano fora do intervalo do Excel: {}", d.year()))
+            })?;
+            let dt = ExcelDateTime::from_ymd(ano, d.month() as u8, d.day() as u8)?;
+            self.worksheet.write_datetime(self.row, self.col, &dt)?;
+        }
+        self.col += 1;
+        Ok(())
     }
 }
 
@@ -422,121 +525,67 @@ impl DocsFiscais {
         &self,
         worksheet: &mut Worksheet,
         row: u32,
+        kinds: &[ColumnFormat],
         buf: &mut String,
     ) -> EFDResult<()> {
-        #[inline]
-        fn escrever_data(
-            worksheet: &mut Worksheet,
-            row: u32,
-            col: u16,
-            data_opt: Option<NaiveDate>,
-        ) -> EFDResult<()> {
-            if let Some(d) = data_opt {
-                let ano = u16::try_from(d.year()).map_err(|_| {
-                    EFDError::Other(format!("Ano fora do intervalo do Excel: {}", d.year()))
-                })?;
-                let dt = ExcelDateTime::from_ymd(ano, d.month() as u8, d.day() as u8)?;
-                worksheet.write_datetime(row, col, &dt)?;
-            }
-            Ok(())
-        }
+        let mut w = DiretaWriter::new(worksheet, row, kinds);
 
-        #[inline]
-        fn escrever_decimal(
-            worksheet: &mut Worksheet,
-            row: u32,
-            col: u16,
-            val_opt: Option<Decimal>,
-        ) -> EFDResult<()> {
-            if let Some(d) = val_opt {
-                let float_val = d.to_f64().ok_or_else(|| {
-                    EFDError::Other("Decimal fora do intervalo numérico do Excel".into())
-                })?;
-                worksheet.write_number(row, col, float_val)?;
-            }
-            Ok(())
-        }
-
-        worksheet.write_number(row, 0, self.linhas as f64)?;
-        worksheet.write_string(row, 1, &*self.arquivo_efd)?;
-        if let Some(v) = self.num_linha_efd {
-            worksheet.write_number(row, 2, v as f64)?;
-        }
-        worksheet.write_string(row, 3, &*self.estabelecimento_cnpj)?;
-        worksheet.write_string(row, 4, &*self.estabelecimento_nome)?;
-        escrever_data(worksheet, row, 5, self.periodo_de_apuracao)?;
-        if let Some(v) = self.ano {
-            worksheet.write_number(row, 6, f64::from(v))?;
-        }
-        if let Some(v) = self.trimestre {
-            worksheet.write_number(row, 7, f64::from(v))?;
-        }
-        if let Some(m) = self.mes {
-            worksheet.write_string(row, 8, m.as_str())?;
-        }
-        if let Some(t) = self.tipo_de_operacao {
-            worksheet.write_string(row, 9, t.as_str())?;
-        }
-        if let Some(ind) = self.indicador_de_origem {
-            worksheet.write_string(row, 10, ind.as_str())?;
-        }
-        if let Some(c) = self.cod_credito {
-            worksheet.write_number(row, 11, f64::from(c.to_u16()))?;
-        }
-        if let Some(t) = self.tipo_de_credito {
-            buf.clear();
-            let _ = write!(buf, "{:02} - {}", t as u16, t);
-            worksheet.write_string(row, 12, buf.as_str())?;
-        }
-        worksheet.write_string(row, 13, &*self.registro)?;
-        if let Some(cst) = self.cst.filter(|c| (1..100).contains(&c.code())) {
-            buf.clear();
-            let _ = write!(buf, "{:02} - {}", cst.code(), cst);
-            worksheet.write_string(row, 14, buf.as_str())?;
-        }
-        if let Some(v) = self.cfop {
-            worksheet.write_number(row, 15, f64::from(v))?;
-        }
-        if let Some(nat) = self.natureza_bc {
-            buf.clear();
+        w.write_number_opt(Some(self.linhas as f64))?;
+        w.write_str(&self.arquivo_efd)?;
+        w.write_number_opt(self.num_linha_efd.map(|v| v as f64))?;
+        w.write_str(&self.estabelecimento_cnpj)?;
+        w.write_str(&self.estabelecimento_nome)?;
+        w.write_date_opt(self.periodo_de_apuracao)?;
+        w.write_number_opt(self.ano.map(f64::from))?;
+        w.write_number_opt(self.trimestre.map(f64::from))?;
+        w.write_str_opt(self.mes.map(MesesDoAno::as_str))?;
+        w.write_str_opt(self.tipo_de_operacao.as_ref().map(TipoDeOperacao::as_str))?;
+        w.write_str_opt(self.indicador_de_origem.map(IndicadorDeOrigem::as_str))?;
+        w.write_number_opt(self.cod_credito.map(|c| f64::from(c.to_u16())))?;
+        w.write_fmt_opt(self.tipo_de_credito, buf, |t, b| {
+            let _ = write!(b, "{:02} - {}", t as u16, t);
+        })?;
+        w.write_str(&self.registro)?;
+        w.write_fmt_opt(
+            self.cst.filter(|c| (1..100).contains(&c.code())),
+            buf,
+            |cst, b| {
+                let _ = write!(b, "{:02} - {}", cst.code(), cst);
+            },
+        )?;
+        w.write_number_opt(self.cfop.map(f64::from))?;
+        w.write_fmt_opt(self.natureza_bc, buf, |nat, b| {
             if nat.code() <= 18 {
-                let _ = write!(buf, "{:02} - {}", nat.code(), nat);
+                let _ = write!(b, "{:02} - {}", nat.code(), nat);
             } else {
-                let _ = write!(buf, "{nat}");
+                let _ = write!(b, "{nat}");
             }
-            worksheet.write_string(row, 16, buf.as_str())?;
-        }
-        worksheet.write_string(row, 17, &*self.participante_cnpj)?;
-        worksheet.write_string(row, 18, &*self.participante_cpf)?;
-        worksheet.write_string(row, 19, &*self.participante_nome)?;
-        if let Some(v) = self.num_doc {
-            worksheet.write_number(row, 20, v as f64)?;
-        }
-        worksheet.write_string(row, 21, &*self.chave_doc)?;
-        worksheet.write_string(row, 22, &*self.modelo_doc_fiscal)?;
-        if let Some(v) = self.num_item {
-            worksheet.write_number(row, 23, f64::from(v))?;
-        }
-        if let Some(t) = self.tipo_item {
-            worksheet.write_string(row, 24, t.as_str())?;
-        }
-        worksheet.write_string(row, 25, &*self.descr_item)?;
-        worksheet.write_string(row, 26, &*self.cod_ncm)?;
-        worksheet.write_string(row, 27, &*self.nat_operacao)?;
-        worksheet.write_string(row, 28, &*self.complementar)?;
-        worksheet.write_string(row, 29, &*self.nome_da_conta)?;
-        escrever_data(worksheet, row, 30, self.data_emissao)?;
-        escrever_data(worksheet, row, 31, self.data_entrada)?;
-        escrever_decimal(worksheet, row, 32, self.valor_item)?;
-        escrever_decimal(worksheet, row, 33, self.valor_bc)?;
-        escrever_decimal(worksheet, row, 34, self.aliq_pis)?;
-        escrever_decimal(worksheet, row, 35, self.aliq_cofins)?;
-        escrever_decimal(worksheet, row, 36, self.valor_pis)?;
-        escrever_decimal(worksheet, row, 37, self.valor_cofins)?;
-        escrever_decimal(worksheet, row, 38, self.valor_iss)?;
-        escrever_decimal(worksheet, row, 39, self.valor_bc_icms)?;
-        escrever_decimal(worksheet, row, 40, self.aliq_icms)?;
-        escrever_decimal(worksheet, row, 41, self.valor_icms)?;
+        })?;
+        w.write_str(&self.participante_cnpj)?;
+        w.write_str(&self.participante_cpf)?;
+        w.write_str(&self.participante_nome)?;
+        w.write_number_opt(self.num_doc.map(|v| v as f64))?;
+        w.write_str(&self.chave_doc)?;
+        w.write_str(&self.modelo_doc_fiscal)?;
+        w.write_number_opt(self.num_item.map(f64::from))?;
+        w.write_str_opt(self.tipo_item.map(TipoDoItem::as_str))?;
+        w.write_str(&self.descr_item)?;
+        w.write_str(&self.cod_ncm)?;
+        w.write_str(&self.nat_operacao)?;
+        w.write_str(&self.complementar)?;
+        w.write_str(&self.nome_da_conta)?;
+        w.write_date_opt(self.data_emissao)?;
+        w.write_date_opt(self.data_entrada)?;
+        w.write_decimal_opt(self.valor_item)?;
+        w.write_decimal_opt(self.valor_bc)?;
+        w.write_decimal_opt(self.aliq_pis)?;
+        w.write_decimal_opt(self.aliq_cofins)?;
+        w.write_decimal_opt(self.valor_pis)?;
+        w.write_decimal_opt(self.valor_cofins)?;
+        w.write_decimal_opt(self.valor_iss)?;
+        w.write_decimal_opt(self.valor_bc_icms)?;
+        w.write_decimal_opt(self.aliq_icms)?;
+        w.write_decimal_opt(self.valor_icms)?;
         Ok(())
     }
 
