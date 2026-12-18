@@ -104,7 +104,7 @@ não estejam declaradas nela.
 
 ## 12. Struct e Enum com Serde; Sem macro! nas Construções
 Adotar `struct` e `enum` com `serde` em todo o projeto e evitar `macro!` em suas
-construções. Excessao: src/structures
+construções. Exceções: src/structures e src/sped_file.rs
 
 ## 13. Execução Direta de Alterações via fixnn.py (nn: 01, 02, 03, ...)
 Ao executar `./fix01.py` (02, 03, em diante) em `~/Documents/Rust/projects/efd_contribuicoes`,
