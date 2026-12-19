@@ -365,3 +365,61 @@ fn test_determinar_tipo_de_credito() {
     let cred_dif = builder.calcular_tipo_de_credito();
     assert_eq!(cred_dif, Some(TipoDeCredito::AliquotasDiferenciadas));
 }
+
+#[test]
+fn regressao_build_ctrl_credito_ignora_mesmo_mes_com_dt_ini_midmonth() {
+    let cod: Option<crate::CodigoDoCredito> = "101".parse().ok();
+
+    // Caso 1: 0000.dt_ini no meio do mês (15/01/2024) e 1100.per_apu_cred no mesmo mês (01/2024 -> 01/01/2024)
+    let ctx_midmonth = SpedContext {
+        periodo_de_apuracao: NaiveDate::from_ymd_opt(2024, 1, 15),
+        ..create_mock_context()
+    };
+    let mesmo_mes_midmonth = mappers::build_ctrl_credito(
+        10,
+        "1100",
+        Some(dec!(50.00)),
+        cod,
+        NaiveDate::from_ymd_opt(2024, 1, 1),
+        &ctx_midmonth,
+    );
+    assert!(
+        mesmo_mes_midmonth.is_none(),
+        "Crédito do mesmo mês/ano não deve virar DescontoPosterior mesmo com dt_ini != dia 01"
+    );
+
+    // Caso 2: 0000.dt_ini no dia 01 (01/01/2024) e 1500.per_apu_cred no mesmo mês (01/2024)
+    let ctx_dia_1 = SpedContext {
+        periodo_de_apuracao: NaiveDate::from_ymd_opt(2024, 1, 1),
+        ..create_mock_context()
+    };
+    let mesmo_mes_dia_1 = mappers::build_ctrl_credito(
+        11,
+        "1500",
+        Some(dec!(50.00)),
+        cod,
+        NaiveDate::from_ymd_opt(2024, 1, 1),
+        &ctx_dia_1,
+    );
+    assert!(mesmo_mes_dia_1.is_none());
+
+    // Caso 3: período de origem anterior (12/2023) deve ser aceito e gerar desconto + mensagem
+    let (doc, msg) = mappers::build_ctrl_credito(
+        12,
+        "1100",
+        Some(dec!(50.00)),
+        cod,
+        NaiveDate::from_ymd_opt(2023, 12, 1),
+        &ctx_midmonth,
+    )
+    .expect("Crédito de mês anterior deve gerar documento e mensagem");
+
+    assert_eq!(doc.valor_item, Some(dec!(-50.00)));
+    assert_eq!(doc.ano, Some(2023));
+    assert_eq!(doc.mes, Some(crate::MesesDoAno::Dezembro));
+    assert_eq!(
+        doc.tipo_de_operacao,
+        Some(TipoDeOperacao::DescontoPosterior)
+    );
+    assert!(msg.contains("01/2024") && msg.contains("12/2023"));
+}

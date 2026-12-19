@@ -2619,10 +2619,15 @@ mod mappers {
         };
 
         // 2. Filtro de Data (Fail Fast - O(1))
-        // Só processa se o Período de Origem for DIFERENTE do Período Atual.
-        // Se for igual, significa que é um crédito do próprio mês (já tratado no Bloco M).
+        // Só processa se o Período de Origem (mês/ano) for DIFERENTE do Período Atual.
+        // Se for o mesmo mês/ano, trata-se de crédito do próprio período (já tratado no Bloco M),
+        // mesmo que `dt_ini` do registro 0000 não seja o dia 01.
         let (pa_origem, pa_atual) = match (per_apu, ctx.periodo_de_apuracao) {
-            (Some(orig), Some(curr)) if orig != curr => (orig, curr),
+            (Some(orig), Some(curr))
+                if (orig.year(), orig.month()) != (curr.year(), curr.month()) =>
+            {
+                (orig, curr)
+            }
             _ => return None,
         };
 
