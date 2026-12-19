@@ -207,3 +207,87 @@ fn hashmap_sum_values_by_key() {
 
     assert_eq!(hashmap, somas_nat);
 }
+
+#[test]
+fn ajuste_m100_sem_aliquota_percentual_classifica_como_pis() {
+    let doc_pis = DocsFiscais {
+        estabelecimento_cnpj: "12345678000195".into(),
+        ano: Some(2024),
+        trimestre: Some(1),
+        mes: Some(MesesDoAno::Janeiro),
+        registro: "M100".into(),
+        tipo_de_operacao: Some(TipoDeOperacao::AjusteAcrescimo),
+        tipo_de_credito: Some(TipoDeCredito::AliquotaPorUnidadeProduto),
+        cod_credito: "103".parse().ok(),
+        aliq_pis: None,
+        aliq_cofins: None,
+        valor_item: Some(dec!(250.00)),
+        ..Default::default()
+    };
+
+    let doc_cof = DocsFiscais {
+        estabelecimento_cnpj: "12345678000195".into(),
+        ano: Some(2024),
+        trimestre: Some(1),
+        mes: Some(MesesDoAno::Janeiro),
+        registro: "M500".into(),
+        tipo_de_operacao: Some(TipoDeOperacao::AjusteReducao),
+        tipo_de_credito: Some(TipoDeCredito::AliquotaPorUnidadeProduto),
+        cod_credito: "103".parse().ok(),
+        aliq_pis: None,
+        aliq_cofins: None,
+        valor_item: Some(dec!(-50.00)),
+        ..Default::default()
+    };
+
+    let ajustes = distribuir_ajustes_rateados(&[doc_pis.clone(), doc_cof.clone()]);
+    assert_eq!(ajustes.len(), 2);
+    assert!(
+        ajustes
+            .keys()
+            .any(|k| k.natureza_bc == Some(NaturezaBaseCalculo::AjusteAcrescimoPis))
+    );
+    assert!(
+        ajustes
+            .keys()
+            .any(|k| k.natureza_bc == Some(NaturezaBaseCalculo::AjusteReducaoCofins))
+    );
+
+    // Verifica que o ajuste do M100 sem alíquota percentual propaga para o saldo de PIS (301), e não COFINS.
+    let (_, _, analises) = finalizar_natureza(
+        &AppConfig::default(),
+        acumular_natureza(&[doc_pis, doc_cof]),
+    )
+    .unwrap();
+    let saldo_pis = analises
+        .iter()
+        .find(|a| a.natureza_bc == Some(NaturezaBaseCalculo::SaldoDisponivelPis))
+        .expect("deve apurar SaldoDisponivelPis");
+    let saldo_cof = analises
+        .iter()
+        .find(|a| a.natureza_bc == Some(NaturezaBaseCalculo::SaldoDisponivelCofins))
+        .expect("deve apurar SaldoDisponivelCofins");
+
+    assert_eq!(saldo_pis.valor_rbnc_trib, dec!(250.00));
+    assert_eq!(saldo_cof.valor_rbnc_trib, dec!(-50.00));
+}
+
+#[test]
+fn ajuste_sem_registro_usa_fallback_de_aliquota() {
+    let doc = DocsFiscais {
+        estabelecimento_cnpj: "12345678000195".into(),
+        registro: "".into(),
+        tipo_de_operacao: Some(TipoDeOperacao::AjusteReducao),
+        cod_credito: "101".parse().ok(),
+        aliq_pis: Some(dec!(1.65)),
+        valor_item: Some(dec!(-10.00)),
+        ..Default::default()
+    };
+
+    let ajustes = distribuir_ajustes_rateados(&[doc]);
+    let chave = ajustes.keys().next().unwrap();
+    assert_eq!(
+        chave.natureza_bc,
+        Some(NaturezaBaseCalculo::AjusteReducaoPis)
+    );
+}

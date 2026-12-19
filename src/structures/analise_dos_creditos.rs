@@ -659,11 +659,12 @@ fn distribuir_ajustes_rateados(linhas: &[DocsFiscais]) -> HashMap<Chaves, Valore
         |linha| {
             // Tipo de Operação, 3: "Ajuste de Acréscimo", 4: "Ajuste de Redução"
 
-            // 1. Define o tributo
-            let tributo = if linha.aliq_pis.is_some() {
-                Tributo::Pis
-            } else {
-                Tributo::Cofins
+            // 1. Define o tributo pelo registro de origem, com fallback pela alíquota
+            let tributo = match linha.registro.as_ref() {
+                "M100" | "1100" => Tributo::Pis,
+                "M500" | "1500" => Tributo::Cofins,
+                _ if linha.aliq_pis.is_some() => Tributo::Pis,
+                _ => Tributo::Cofins,
             };
 
             // Obtém a NaturezaBaseCalculo
