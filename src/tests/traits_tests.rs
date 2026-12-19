@@ -383,3 +383,15 @@ fn test_to_decimal_erro_caracteres_invalidos() -> EFDResult<()> {
 
     Ok(())
 }
+
+#[test]
+fn to_optional_date_com_espacos_acima_de_16_bytes() -> EFDResult<()> {
+    let (path, line, field) = mock_context();
+    let input = Some("       10/02/2024       ");
+    let res = input.to_optional_date(&path, line, field)?;
+    assert_eq!(res, NaiveDate::from_ymd_opt(2024, 2, 10));
+
+    let muitos_digitos = Some("123456789");
+    assert!(muitos_digitos.to_optional_date(&path, line, field).is_err());
+    Ok(())
+}

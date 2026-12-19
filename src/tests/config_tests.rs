@@ -46,3 +46,22 @@ fn sem_keys_nada_muda() {
     assert!(!config.no_excel);
     assert!(config.print_csv && config.xlsx_mensal);
 }
+
+#[test]
+fn apply_range_filter_trata_slice_vazio_e_intervalo_invertido() {
+    let args = Arguments::try_parse_norm(["efd", "-f"]).unwrap();
+    let files = vec![
+        PathBuf::from("a.txt"),
+        PathBuf::from("b.txt"),
+        PathBuf::from("c.txt"),
+    ];
+
+    let erro = AppConfig::apply_range_filter(files.clone(), &[], &args).unwrap_err();
+    assert!(matches!(erro.flatten(), EFDError::InvalidFileIndex));
+
+    let invertido = AppConfig::apply_range_filter(files, &[3, 2], &args).unwrap();
+    assert_eq!(
+        invertido,
+        vec![PathBuf::from("b.txt"), PathBuf::from("c.txt")]
+    );
+}

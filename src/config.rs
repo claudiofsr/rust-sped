@@ -174,7 +174,8 @@ impl AppConfig {
             require_literal_leading_dot: false,
         };
 
-        let paths: Vec<PathBuf> = glob_with(pattern, options)?.flatten().collect();
+        let mut paths: Vec<PathBuf> = glob_with(pattern, options)?.flatten().collect();
+        paths.sort();
 
         Ok(paths)
     }
@@ -202,9 +203,13 @@ impl AppConfig {
         // first: 1
         // last: 5
 
-        let (first, last) = match sorted_range.len() {
-            1 => (sorted_range[0], sorted_range[0]),
-            _ => (sorted_range[0], sorted_range[1]),
+        let (first, last) = match sorted_range.as_slice() {
+            [] => {
+                args.print_help_msg()?;
+                return EFDError::InvalidFileIndex.raise();
+            }
+            &[x] => (x, x),
+            &[x, y, ..] => (x, y),
         };
 
         // Validação do Primeiro Índice (Mensagem original)

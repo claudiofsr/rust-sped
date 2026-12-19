@@ -203,3 +203,17 @@ fn parser_parallel() -> EFDResult<()> {
 
     Ok(())
 }
+
+#[test]
+fn parse_sped_fields_acima_de_48_campos_usa_fallback_sem_panico() -> EFDResult<()> {
+    let path = Path::new("ficticio.txt");
+    let mut reg_buf = [0u8; 4];
+    let mut linha = String::from("|XXXX|");
+    for i in 0..60 {
+        linha.push_str(&format!("{i}|"));
+    }
+
+    let resultado = parse_sped_fields(path, 1, &linha, &mut reg_buf)?;
+    assert!(resultado.is_none());
+    Ok(())
+}

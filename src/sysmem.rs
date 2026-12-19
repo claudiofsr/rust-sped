@@ -161,7 +161,7 @@ pub fn planejar_paralelismo(config: &AppConfig, files: &[PathBuf]) -> Planejamen
 
     if por_ram == 0 {
         log::warn!(
-            "Pico estimado do maior arquivo ({}) excede o limite de 90% da RAM ({}):              processando um arquivo por vez. Ajuste --mem-factor ou --jobs.",
+            "Pico estimado do maior arquivo ({}) excede o limite de 90% da RAM ({}): processando um arquivo por vez. Ajuste --mem-factor ou --jobs.",
             formatar_bytes(picos_desc[0]),
             formatar_bytes(orcamento)
         );

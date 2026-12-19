@@ -16,10 +16,29 @@ pub fn parse_sped_fields(
     line: &str,               // String reutilizada (scratchpad)
     reg_buffer: &mut [u8; 4], // Buffer de 4 bytes reutilizado
 ) -> EFDResult<Option<SpedRecord>> {
-    // O split cria referências para a 'line'.
-    // O custo aqui é apenas alocar um pequeno vetor de ponteiros na Heap.
-    // O map(str::trim) é importante para limpar espaços em branco ao redor dos campos.
-    let fields: Vec<&str> = line.split(DELIMITER_CHAR).map(str::trim).collect();
+    // Fast path na pilha (até 48 campos, cobrindo todos os registros SPED sem alocação na heap).
+    let mut stack_fields = [""; 48];
+    let mut count = 0usize;
+    let mut overflow: Option<Vec<&str>> = None;
+
+    for field in line.split(DELIMITER_CHAR).map(str::trim) {
+        if let Some(vec) = &mut overflow {
+            vec.push(field);
+        } else if count < stack_fields.len() {
+            stack_fields[count] = field;
+            count += 1;
+        } else {
+            let mut vec = Vec::with_capacity(stack_fields.len() + 16);
+            vec.extend_from_slice(&stack_fields);
+            vec.push(field);
+            overflow = Some(vec);
+        }
+    }
+
+    let fields: &[&str] = match &overflow {
+        Some(vec) => vec.as_slice(),
+        None => &stack_fields[..count],
+    };
 
     // Verificação de segurança pós-split
     if fields.len() < 4 {
@@ -50,7 +69,7 @@ pub fn parse_sped_fields(
         registro_uppercase, // Passamos o &str normalizado (ex: "C100")
         file_path,
         line_number,
-        &fields, // Pass a slice of fields
+        fields, // Pass a slice of fields
 
         simple => [
             // Bloco 0

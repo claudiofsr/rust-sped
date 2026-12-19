@@ -918,41 +918,29 @@ impl<T: AsRef<str>> ToNaiveDate for Option<T> {
                         parse_date_bytes(&buf, s, date_format)
                     }
                 } else {
-                    // 2. BRANCHLESS FILTERING (Caminho para strings "sujas" ou com separadores):
-                    // Usamos um buffer fixo na STACK para extrair apenas os dígitos.
-                    let mut digit_buf = [0u8; 16];
-                    let mut cursor = 0;
+                    // 2. Extração na pilha sem limite artificial de espaços antes/depois da data.
+                    let mut digit_buf = [0u8; 8];
+                    let mut count = 0usize;
 
-                    // Percorre no máximo 16 bytes (suficiente para "DD / MM / YYYY")
-                    for &b in bytes.iter().take(16) {
-                        // (b - '0') < 10: Truque aritmético para verificar se é dígito ASCII.
-                        let is_digit = (b.wrapping_sub(b'0') < 10) as usize;
-
-                        // Escrevemos o byte no buffer. Se não for dígito, o cursor não avança
-                        // e o próximo byte irá sobrescrever esta posição.
-                        // Isso é "branchless": sem 'if', sem quebra de pipeline na CPU.
-                        digit_buf[cursor] = b;
-                        cursor += is_digit;
+                    for &b in bytes {
+                        if b.is_ascii_digit() {
+                            if count < digit_buf.len() {
+                                digit_buf[count] = b;
+                            }
+                            count += 1;
+                        }
                     }
 
-                    match cursor {
-                        8 => {
-                            // Extraído DDMMYYYY (ex: de "10/02/2024").
-                            parse_date_bytes(&digit_buf[..8], s, date_format)
-                        }
+                    match count {
+                        8 => parse_date_bytes(&digit_buf, s, date_format),
                         6 => {
-                            // Extraído MMYYYY (ex: de "02/2024").
                             let mut full_buf = [0u8; 8];
                             full_buf[0] = b'0';
                             full_buf[1] = b'1';
                             full_buf[2..8].copy_from_slice(&digit_buf[..6]);
                             parse_date_bytes(&full_buf, s, date_format)
                         }
-                        _ => {
-                            // Se o número de dígitos for inválido, tenta o parse original
-                            // para que o Chrono gere o erro de formato esperado.
-                            NaiveDate::parse_from_str(s, date_format)
-                        }
+                        _ => NaiveDate::parse_from_str(s, date_format),
                     }
                 };
 
