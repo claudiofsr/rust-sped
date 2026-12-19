@@ -476,3 +476,324 @@ fn regressao_c880_herda_dt_doc_do_pai_c860() {
     assert_eq!(docs_isolado.len(), 1);
     assert_eq!(docs_isolado[0].data_emissao, ctx.periodo_de_apuracao);
 }
+
+#[test]
+fn regressao_credit_correlation_manager_pareamento_e_falhas_multiplas() {
+    let cod: Option<crate::CodigoDoCredito> = "101".parse().ok();
+    let criteria = CreditCriteria::new(
+        Some(1),
+        Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        Some(dec!(100.00)),
+    );
+
+    // Caso 1: sem M105 no cache, dois M505 devem ambos registrar falha (nunca casar no COFINS-only)
+    let mut mgr_sem_pis = CreditCorrelationManager::default();
+    let mut msgs = Vec::new();
+    assert!(
+        mgr_sem_pis
+            .resolve(cod, Some(dec!(7.60)), criteria, &mut msgs)
+            .is_none()
+    );
+    assert!(
+        mgr_sem_pis
+            .resolve(cod, Some(dec!(7.60)), criteria, &mut msgs)
+            .is_none()
+    );
+    assert!(mgr_sem_pis.correlacao_inexistente);
+    assert_eq!(msgs.len(), 2);
+
+    // Caso 2: dois M105 no mesmo cod_cred devem parear 1-para-1 com dois M505 (nenhum fica "N/D")
+    let mut mgr_multi = CreditCorrelationManager::default();
+    mgr_multi.store(cod, Some(dec!(1.65)), criteria);
+    mgr_multi.store(cod, Some(dec!(1.65)), criteria);
+    let mut msgs_multi = Vec::new();
+    assert_eq!(
+        mgr_multi.resolve(cod, Some(dec!(7.60)), criteria, &mut msgs_multi),
+        Some(dec!(1.65))
+    );
+    assert_eq!(
+        mgr_multi.resolve(cod, Some(dec!(7.60)), criteria, &mut msgs_multi),
+        Some(dec!(1.65))
+    );
+    assert!(!mgr_multi.correlacao_inexistente);
+    assert!(!mgr_multi.generate_report().contains("N/D"));
+
+    // Caso 3: 1 M105 e 2 M505 com mesmo cod_cred reutiliza a alíquota de PIS sem falso erro
+    let mut mgr_um_para_dois = CreditCorrelationManager::default();
+    mgr_um_para_dois.store(cod, Some(dec!(1.65)), criteria);
+    let mut msgs_um_para_dois = Vec::new();
+    assert_eq!(
+        mgr_um_para_dois.resolve(cod, Some(dec!(7.60)), criteria, &mut msgs_um_para_dois),
+        Some(dec!(1.65))
+    );
+    assert_eq!(
+        mgr_um_para_dois.resolve(cod, Some(dec!(7.60)), criteria, &mut msgs_um_para_dois),
+        Some(dec!(1.65))
+    );
+    assert!(!mgr_um_para_dois.correlacao_inexistente);
+}
+
+#[test]
+fn regressao_mapeamentos_impl_filho_blocos_c_e_d() {
+    let mut ctx = create_mock_context();
+    ctx.contabil
+        .insert(Arc::from("CTA_NFCE"), Arc::from("CONTA NFCE FICTICIA"));
+    ctx.contabil
+        .insert(Arc::from("CTA_ECF"), Arc::from("CONTA ECF FICTICIA"));
+    ctx.contabil
+        .insert(Arc::from("CTA_A"), Arc::from("CONTA A"));
+    ctx.contabil
+        .insert(Arc::from("CTA_B"), Arc::from("CONTA B"));
+    ctx.contabil
+        .insert(Arc::from("CTA_SAT"), Arc::from("CONTA SAT FICTICIA"));
+    ctx.produtos.insert(
+        Arc::from("ITEM_SAT"),
+        Registro0200 {
+            nivel: 3,
+            bloco: '0',
+            registro: "0200".into(),
+            line_number: 5,
+            cod_item: Some("ITEM_SAT".into()),
+            descr_item: Some("PRODUTO SAT FICTICIO".into()),
+            cod_barra: None,
+            cod_ant_item: None,
+            unid_inv: None,
+            tipo_item: Some(crate::TipoDoItem::MercadoriaParaRevenda),
+            cod_ncm: Some("12345678".into()),
+            ex_ipi: None,
+            cod_gen: None,
+            cod_lst: None,
+            aliq_icms: None,
+        },
+    );
+
+    // 1. C175: cod_cta preenchido
+    let c175 = RegistroC175 {
+        nivel: 4,
+        bloco: 'C',
+        registro: "C175".into(),
+        line_number: 10,
+        cfop: Some(5102),
+        vl_opr: Some(dec!(100.00)),
+        vl_desc: None,
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_bc_pis: Some(dec!(100.00)),
+        aliq_pis: Some(dec!(1.65)),
+        quant_bc_pis: None,
+        aliq_pis_quant: None,
+        vl_pis: Some(dec!(1.65)),
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_bc_cofins: Some(dec!(100.00)),
+        aliq_cofins: Some(dec!(7.60)),
+        quant_bc_cofins: None,
+        aliq_cofins_quant: None,
+        vl_cofins: Some(dec!(7.60)),
+        cod_cta: Some("CTA_NFCE".into()),
+        info_compl: None,
+    };
+    let doc_c175 = DocsBuilder::from_child(&ctx, &c175, None).build();
+    assert_eq!(doc_c175.nome_da_conta.as_ref(), "CONTA NFCE FICTICIA");
+
+    // 2. D350: dt_doc, cod_mod e cod_cta preenchidos
+    let d350 = RegistroD350 {
+        nivel: 3,
+        bloco: 'D',
+        registro: "D350".into(),
+        line_number: 20,
+        cod_mod: Some("2D".into()),
+        ecf_mod: None,
+        ecf_fab: None,
+        dt_doc: NaiveDate::from_ymd_opt(2024, 4, 20),
+        cro: None,
+        crz: None,
+        num_coo_fin: None,
+        gt_fin: None,
+        vl_brt: Some(dec!(200.00)),
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_bc_pis: Some(dec!(200.00)),
+        aliq_pis: Some(dec!(1.65)),
+        quant_bc_pis: None,
+        aliq_pis_quant: None,
+        vl_pis: Some(dec!(3.30)),
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_bc_cofins: Some(dec!(200.00)),
+        aliq_cofins: Some(dec!(7.60)),
+        quant_bc_cofins: None,
+        aliq_cofins_quant: None,
+        vl_cofins: Some(dec!(15.20)),
+        cod_cta: Some("CTA_ECF".into()),
+    };
+    let doc_d350 = DocsBuilder::from_child(&ctx, &d350, None).build();
+    assert_eq!(doc_d350.data_emissao, NaiveDate::from_ymd_opt(2024, 4, 20));
+    assert_eq!(doc_d350.modelo_doc_fiscal.as_ref(), "2D");
+    assert_eq!(doc_d350.nome_da_conta.as_ref(), "CONTA ECF FICTICIA");
+
+    // 3. C481/C485: cod_cta desempata dois itens de mesmo valor no CorrelationManager
+    let c405 = RegistroC405 {
+        nivel: 4,
+        bloco: 'C',
+        registro: "C405".into(),
+        line_number: 30,
+        dt_doc: NaiveDate::from_ymd_opt(2024, 5, 10),
+        cro: None,
+        crz: None,
+        num_coo_fin: None,
+        gt_fin: None,
+        vl_brt: Some(dec!(200.00)),
+    };
+    let c481_a = RegistroC481 {
+        nivel: 5,
+        bloco: 'C',
+        registro: "C481".into(),
+        line_number: 31,
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqDif),
+        vl_item: Some(dec!(100.00)),
+        vl_bc_pis: Some(dec!(100.00)),
+        aliq_pis: Some(dec!(1.00)),
+        quant_bc_pis: None,
+        aliq_pis_quant: None,
+        vl_pis: Some(dec!(1.00)),
+        cod_item: None,
+        cod_cta: Some("CTA_A".into()),
+    };
+    let c481_b = RegistroC481 {
+        line_number: 32,
+        aliq_pis: Some(dec!(2.00)),
+        vl_pis: Some(dec!(2.00)),
+        cod_cta: Some("CTA_B".into()),
+        ..c481_a.clone()
+    };
+    let c485_b = RegistroC485 {
+        nivel: 5,
+        bloco: 'C',
+        registro: "C485".into(),
+        line_number: 33,
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqDif),
+        vl_item: Some(dec!(100.00)),
+        vl_bc_cofins: Some(dec!(100.00)),
+        aliq_cofins: Some(dec!(9.20)),
+        quant_bc_cofins: None,
+        aliq_cofins_quant: None,
+        vl_cofins: Some(dec!(9.20)),
+        cod_item: None,
+        cod_cta: Some("CTA_B".into()),
+    };
+    let mut docs_c485 = Vec::new();
+    BlocoCExtractor::default().process(
+        &[
+            BlocoC::RC405(c405),
+            BlocoC::RC481(c481_a),
+            BlocoC::RC481(c481_b),
+            BlocoC::RC485(c485_b),
+        ],
+        &ctx,
+        &mut docs_c485,
+    );
+    assert_eq!(docs_c485.len(), 1);
+    assert_eq!(docs_c485[0].aliq_pis, Some(dec!(2.00)));
+    assert_eq!(docs_c485[0].nome_da_conta.as_ref(), "CONTA B");
+
+    // 4. D501/D505: nat_bc_cred e vl_bc_pis desempatam e preenchem natureza_bc
+    let d500 = RegistroD500 {
+        nivel: 3,
+        bloco: 'D',
+        registro: "D500".into(),
+        line_number: 40,
+        ind_oper: Some("0".into()),
+        ind_emit: Some("1".into()),
+        cod_part: None,
+        cod_mod: Some("22".into()),
+        cod_sit: Some("00".into()),
+        ser: None,
+        sub: None,
+        num_doc: Some(1),
+        dt_doc: NaiveDate::from_ymd_opt(2024, 5, 1),
+        dt_a_p: NaiveDate::from_ymd_opt(2024, 5, 1),
+        vl_doc: Some(dec!(200.00)),
+        vl_desc: None,
+        vl_serv: None,
+        vl_serv_nt: None,
+        vl_terc: None,
+        vl_da: None,
+        vl_bc_icms: None,
+        vl_icms: None,
+        cod_inf: None,
+        vl_pis: None,
+        vl_cofins: None,
+    };
+    let d501_a = RegistroD501 {
+        nivel: 4,
+        bloco: 'D',
+        registro: "D501".into(),
+        line_number: 41,
+        cst_pis: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_item: Some(dec!(100.00)),
+        nat_bc_cred: Some(13),
+        vl_bc_pis: Some(dec!(80.00)),
+        aliq_pis: Some(dec!(1.10)),
+        vl_pis: Some(dec!(0.88)),
+        cod_cta: None,
+    };
+    let d501_b = RegistroD501 {
+        line_number: 42,
+        nat_bc_cred: Some(3),
+        vl_bc_pis: Some(dec!(100.00)),
+        aliq_pis: Some(dec!(1.65)),
+        vl_pis: Some(dec!(1.65)),
+        ..d501_a.clone()
+    };
+    let d505_b = RegistroD505 {
+        nivel: 4,
+        bloco: 'D',
+        registro: "D505".into(),
+        line_number: 43,
+        cst_cofins: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_item: Some(dec!(100.00)),
+        nat_bc_cred: Some(3),
+        vl_bc_cofins: Some(dec!(100.00)),
+        aliq_cofins: Some(dec!(7.60)),
+        vl_cofins: Some(dec!(7.60)),
+        cod_cta: None,
+    };
+    let mut docs_d505 = Vec::new();
+    BlocoDExtractor::default().process(
+        &[
+            BlocoD::RD500(d500),
+            BlocoD::RD501(d501_a),
+            BlocoD::RD501(d501_b),
+            BlocoD::RD505(d505_b),
+        ],
+        &ctx,
+        &mut docs_d505,
+    );
+    assert_eq!(docs_d505.len(), 1);
+    assert_eq!(docs_d505[0].aliq_pis, Some(dec!(1.65)));
+    assert_eq!(
+        docs_d505[0].natureza_bc,
+        Some(NaturezaBaseCalculo::AquisicaoServicosInsumo)
+    );
+
+    // 5. C880: cod_item e cod_cta preenchidos
+    let c880 = RegistroC880 {
+        nivel: 4,
+        bloco: 'C',
+        registro: "C880".into(),
+        line_number: 50,
+        cod_item: Some("ITEM_SAT".into()),
+        cfop: Some(5102),
+        vl_item: Some(dec!(50.00)),
+        vl_desc: None,
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        quant_bc_pis: None,
+        aliq_pis_quant: None,
+        vl_pis: Some(dec!(0.83)),
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        quant_bc_cofins: None,
+        aliq_cofins_quant: None,
+        vl_cofins: Some(dec!(3.80)),
+        cod_cta: Some("CTA_SAT".into()),
+    };
+    let doc_c880 = DocsBuilder::from_child(&ctx, &c880, None).build();
+    assert_eq!(doc_c880.descr_item.as_ref(), "PRODUTO SAT FICTICIO");
+    assert_eq!(doc_c880.nome_da_conta.as_ref(), "CONTA SAT FICTICIA");
+}
