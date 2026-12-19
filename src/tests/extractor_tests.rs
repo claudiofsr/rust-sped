@@ -797,3 +797,189 @@ fn regressao_mapeamentos_impl_filho_blocos_c_e_d() {
     assert_eq!(doc_c880.descr_item.as_ref(), "PRODUTO SAT FICTICIO");
     assert_eq!(doc_c880.nome_da_conta.as_ref(), "CONTA SAT FICTICIA");
 }
+
+#[test]
+fn regressao_get_info_compl_preenche_complementar() {
+    let ctx = create_mock_context();
+
+    let f500 = RegistroF500 {
+        nivel: 3,
+        bloco: 'F',
+        registro: "F500".into(),
+        line_number: 10,
+        vl_rec_caixa: Some(dec!(100.00)),
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_desc_pis: None,
+        vl_bc_pis: Some(dec!(100.00)),
+        aliq_pis: Some(dec!(0.65)),
+        vl_pis: Some(dec!(0.65)),
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_desc_cofins: None,
+        vl_bc_cofins: Some(dec!(100.00)),
+        aliq_cofins: Some(dec!(4.00)),
+        vl_cofins: Some(dec!(4.00)),
+        cod_mod: None,
+        cfop: None,
+        cod_cta: None,
+        info_compl: Some("RECEITA FINANCEIRA FICTICIA".into()),
+    };
+    let doc_f500 = DocsBuilder::from_child(&ctx, &f500, None).build();
+    assert_eq!(
+        doc_f500.complementar.as_ref(),
+        "RECEITA FINANCEIRA FICTICIA"
+    );
+    assert!(doc_f500.descricao_de_outras_receitas());
+
+    let c175 = RegistroC175 {
+        nivel: 4,
+        bloco: 'C',
+        registro: "C175".into(),
+        line_number: 11,
+        cfop: Some(5102),
+        vl_opr: Some(dec!(50.00)),
+        vl_desc: None,
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_bc_pis: None,
+        aliq_pis: None,
+        quant_bc_pis: None,
+        aliq_pis_quant: None,
+        vl_pis: None,
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        vl_bc_cofins: None,
+        aliq_cofins: None,
+        quant_bc_cofins: None,
+        aliq_cofins_quant: None,
+        vl_cofins: None,
+        cod_cta: None,
+        info_compl: Some("OBS NFCE FICTICIA".into()),
+    };
+    let doc_c175 = DocsBuilder::from_child(&ctx, &c175, None).build();
+    assert_eq!(doc_c175.complementar.as_ref(), "OBS NFCE FICTICIA");
+
+    let m505 = RegistroM505 {
+        nivel: 3,
+        bloco: 'M',
+        registro: "M505".into(),
+        line_number: 12,
+        nat_bc_cred: Some(2),
+        cst_cofins: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_bc_cofins_tot: Some(dec!(100.00)),
+        vl_bc_cofins_cum: None,
+        vl_bc_cofins_nc: Some(dec!(100.00)),
+        vl_bc_cofins: Some(dec!(100.00)),
+        quant_bc_cofins_tot: None,
+        quant_bc_cofins: None,
+        desc_cred: Some("CREDITO INSUMOS FICTICIO".into()),
+    };
+    let doc_m505 = DocsBuilder::from_child(&ctx, &m505, None).build();
+    assert_eq!(doc_m505.complementar.as_ref(), "CREDITO INSUMOS FICTICIO");
+}
+
+#[test]
+fn regressao_get_num_doc_do_filho_f525() {
+    let ctx = create_mock_context();
+
+    let f525 = RegistroF525 {
+        nivel: 3,
+        bloco: 'F',
+        registro: "F525".into(),
+        line_number: 10,
+        vl_rec: Some(dec!(100.00)),
+        ind_rec: None,
+        cnpj_cpf: None,
+        num_doc: Some(4321),
+        cod_item: None,
+        vl_rec_det: None,
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        info_compl: None,
+        cod_cta: None,
+    };
+    let doc = DocsBuilder::from_child(&ctx, &f525, None).build();
+    assert_eq!(doc.num_doc, Some(4321));
+}
+
+#[test]
+fn regressao_get_descr_item_para_f120_f130_f150() {
+    let ctx = create_mock_context();
+
+    let f120 = RegistroF120 {
+        nivel: 3,
+        bloco: 'F',
+        registro: "F120".into(),
+        line_number: 10,
+        nat_bc_cred: Some(9),
+        ident_bem_imob: None,
+        ind_orig_cred: None,
+        ind_util_bem_imob: None,
+        vl_oper_dep: Some(dec!(500.00)),
+        parc_oper_nao_bc_cred: None,
+        cst_pis: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_bc_pis: Some(dec!(500.00)),
+        aliq_pis: Some(dec!(1.65)),
+        vl_pis: Some(dec!(8.25)),
+        cst_cofins: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_bc_cofins: Some(dec!(500.00)),
+        aliq_cofins: Some(dec!(7.60)),
+        vl_cofins: Some(dec!(38.00)),
+        cod_cta: None,
+        cod_ccus: None,
+        desc_bem_imob: Some("EQUIPAMENTO INDUSTRIAL FICTICIO".into()),
+    };
+    let doc_f120 = DocsBuilder::from_child(&ctx, &f120, None).build();
+    assert_eq!(
+        doc_f120.descr_item.as_ref(),
+        "EQUIPAMENTO INDUSTRIAL FICTICIO"
+    );
+
+    let f130 = RegistroF130 {
+        nivel: 3,
+        bloco: 'F',
+        registro: "F130".into(),
+        line_number: 11,
+        nat_bc_cred: Some(10),
+        ident_bem_imob: None,
+        ind_orig_cred: None,
+        ind_util_bem_imob: None,
+        mes_oper_aquis: NaiveDate::from_ymd_opt(2024, 2, 1),
+        vl_oper_aquis: Some(dec!(12000.00)),
+        parc_oper_nao_bc_cred: None,
+        vl_bc_cred: Some(dec!(250.00)),
+        ind_nr_parc: None,
+        cst_pis: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_bc_pis: Some(dec!(250.00)),
+        aliq_pis: Some(dec!(1.65)),
+        vl_pis: Some(dec!(4.13)),
+        cst_cofins: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        vl_bc_cofins: Some(dec!(250.00)),
+        aliq_cofins: Some(dec!(7.60)),
+        vl_cofins: Some(dec!(19.00)),
+        cod_cta: None,
+        cod_ccus: None,
+        desc_bem_imob: Some("MAQUINA INDUSTRIAL FICTICIA".into()),
+    };
+    let doc_f130 = DocsBuilder::from_child(&ctx, &f130, None).build();
+    assert_eq!(doc_f130.descr_item.as_ref(), "MAQUINA INDUSTRIAL FICTICIA");
+
+    let f150 = RegistroF150 {
+        nivel: 3,
+        bloco: 'F',
+        registro: "F150".into(),
+        line_number: 12,
+        nat_bc_cred: Some(18),
+        vl_tot_est: Some(dec!(1000.00)),
+        est_imp: None,
+        vl_bc_est: Some(dec!(1000.00)),
+        vl_bc_men_est: Some(dec!(100.00)),
+        cst_pis: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        aliq_pis: Some(dec!(1.65)),
+        vl_cred_pis: Some(dec!(1.65)),
+        cst_cofins: Some(CodigoSituacaoTributaria::CredVincExclRecTribMI),
+        aliq_cofins: Some(dec!(7.60)),
+        vl_cred_cofins: Some(dec!(7.60)),
+        desc_est: Some("ESTOQUE ABERTURA FICTICIO".into()),
+        cod_cta: None,
+    };
+    let doc_f150 = DocsBuilder::from_child(&ctx, &f150, None).build();
+    assert_eq!(doc_f150.descr_item.as_ref(), "ESTOQUE ABERTURA FICTICIO");
+}

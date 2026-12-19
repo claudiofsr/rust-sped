@@ -991,7 +991,7 @@ impl<'a> DocsBuilder<'a> {
 
         self.doc.cfop = filho.get_cfop().or(self.header.cfop);
         self.doc.chave_doc = self.header.chave.clone().unwrap_or_default();
-        self.doc.num_doc = self.header.num_doc;
+        self.doc.num_doc = filho.get_num_doc().or(self.header.num_doc);
         self.doc.cod_ncm = self.header.cod_ncm.unwrap_or_default().into();
 
         self.doc.valor_iss = filho.get_valor_iss().or(self.header.vl_iss);
@@ -1016,6 +1016,11 @@ impl<'a> DocsBuilder<'a> {
         // 1. Resolve Itens e Produto
         let cod_item = filho.get_cod_item().or(self.header.cod_item);
         self.apply_itens_info(cod_item);
+        if self.doc.descr_item.is_empty()
+            && let Some(desc) = filho.get_descr_item()
+        {
+            self.doc.descr_item = desc.into();
+        }
 
         // 2. Resolve Participante (Lógica de precedência clara)
         let cod_part = filho
@@ -1135,7 +1140,7 @@ impl<'a> DocsBuilder<'a> {
         }
 
         // Adicionar descrição complementar
-        self.apply_info_complementar(filho.get_descr_compl());
+        self.apply_info_complementar(filho.get_descr_compl().or_else(|| filho.get_info_compl()));
 
         // Lookup Contábil
         // Prioridade das informações: Filho -> Pai
