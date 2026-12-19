@@ -8,9 +8,9 @@ use std::{collections::HashMap, fmt::Write, sync::Arc};
 use crate::{
     ALIQ_BASICA_COF, ALIQ_BASICA_PIS, Bloco1, BlocoA, BlocoC, BlocoD, BlocoF, BlocoI, BlocoM,
     CSTOption, CodigoDoCredito, CodigoSituacaoTributaria, DECIMAL_ALIQ, DECIMAL_VALOR, DecimalExt,
-    DocsFiscais, IndicadorDeOrigem, MesesDoAno, ModeloDoc, NaturezaBaseCalculo, SpedContext,
-    SpedFile, SpedRecordTrait, StringParser, TipoDeCredito, TipoDeOperacao, blocos::*,
-    capture_cnpj, cred_presumido, impl_dopai, impl_filho, is_importacao, obter_natureza_da_bc,
+    DocsFiscais, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, SpedContext, SpedFile,
+    SpedRecordTrait, StringParser, TipoDeCredito, TipoDeOperacao, blocos::*, capture_cnpj,
+    cred_presumido, impl_dopai, impl_filho, is_importacao, obter_natureza_da_bc,
     obter_pis_da_tabela_estatica, process_child_and_parent, process_correlations,
     process_only_child, store_pis,
 };
@@ -809,16 +809,19 @@ impl CorrelationManager {
 
 /// Estrutura auxiliar para transportar dados do Pai de forma legível.
 /// Adicionado `Copy` e `Clone` para armazenamento eficiente (stack-only).
-#[derive(Debug, Default, Clone, Copy)]
+/// Estrutura auxiliar para transportar dados do Pai de forma legível.
+/// Chave e modelo são alocados uma única vez por documento pai e compartilhados
+/// entre os itens (`Arc<str>`); os demais campos são ponteiros e números na pilha.
+#[derive(Debug, Default, Clone)]
 struct ParentHeader<'a> {
     dt_emissao: Option<NaiveDate>,
     dt_entrada: Option<NaiveDate>,
     cfop: Option<u16>,
-    chave: Option<&'a str>,
+    chave: Option<Arc<str>>,
     cod_cta: Option<&'a str>,
     cod_inf: Option<&'a str>,
     cod_item: Option<&'a str>,
-    cod_mod: Option<&'a str>,
+    cod_mod: Option<Arc<str>>,
     cod_ncm: Option<&'a str>,
     cod_part: Option<&'a str>,
     num_doc: Option<usize>,
@@ -839,11 +842,11 @@ impl<'a> ParentHeader<'a> {
             dt_emissao: p.get_dt_emissao(),
             dt_entrada: p.get_dt_entrada(),
             cfop: p.get_cfop(),
-            chave: p.get_chave(),
+            chave: p.get_chave().map(Arc::from),
             cod_cta: p.get_cod_cta(),
             cod_inf: p.get_cod_inf(),
             cod_item: p.get_cod_item(),
-            cod_mod: p.get_cod_mod(),
+            cod_mod: p.get_cod_mod().map(Arc::from),
             cod_ncm: p.get_cod_ncm(),
             cod_part: p.get_cod_part(),
             num_doc: p.get_num_doc(),
@@ -973,7 +976,7 @@ impl<'a> DocsBuilder<'a> {
         self.doc.data_entrada = filho.get_dt_entrada().or(self.header.dt_entrada);
 
         self.doc.cfop = filho.get_cfop().or(self.header.cfop);
-        self.doc.chave_doc = self.header.chave.unwrap_or_default().into();
+        self.doc.chave_doc = self.header.chave.clone().unwrap_or_default();
         self.doc.num_doc = self.header.num_doc;
         self.doc.cod_ncm = self.header.cod_ncm.unwrap_or_default().into();
 
@@ -983,12 +986,11 @@ impl<'a> DocsBuilder<'a> {
 
         self.doc.valor_icms = filho.get_valor_icms().or(self.header.vl_icms);
 
-        if let Some(m) = filho.get_cod_mod().or(self.header.cod_mod) {
-            self.doc.modelo_doc_fiscal = ModeloDoc::from_code(m)
-                .map(|modelo| modelo.descricao_com_codigo())
-                .unwrap_or_default()
-                .into();
-        }
+        self.doc.modelo_doc_fiscal = filho
+            .get_cod_mod()
+            .map(Arc::from)
+            .or_else(|| self.header.cod_mod.clone())
+            .unwrap_or_default();
 
         self
     }
@@ -1331,16 +1333,11 @@ impl<'a> DocsBuilder<'a> {
     }
 
     fn build(self) -> DocsFiscais {
-        let mut builder = self
+        let builder = self
             .resolve_tipo_de_operacao()
             .resolve_natureza_bc()
             .resolve_indicador_de_origem()
             .resolve_tipo_de_credito();
-
-        // Atenção: O método format() em DocsFiscais deve estar preparado para lidar
-        // com campos Arc<str>. Se o método original tentava mutar (push_str/insert)
-        // nestes campos, ele precisará ser ajustado em docs_fiscais.rs.
-        builder.doc.format();
 
         builder.doc
     }
@@ -1721,7 +1718,7 @@ impl<'a> BlocoCExtractor<'a> {
                     let doc = DocsBuilder::from_child_and_header(
                         ctx,
                         filho,
-                        self.header,
+                        self.header.clone(),
                         self.current_cnpj.clone(),
                     )
                     .resolve_pis_correlation(&mut self.correlacao, filho)

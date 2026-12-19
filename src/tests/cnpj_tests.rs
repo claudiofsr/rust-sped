@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{CNPJ_BASE_LEN, CNPJ_LEN, Cnpj, ToCNPJ, formatar_cnpj};
+use super::{CNPJ_BASE_LEN, CNPJ_LEN, Cnpj, ToCNPJ};
 
 fn normalizar_cnpj(valor: &str) -> Option<[u8; CNPJ_LEN]> {
     Cnpj::parse_valido(valor).ok().map(|c| c.0)
@@ -173,13 +173,18 @@ fn erro_preserva_o_valor_original() {
 
 #[test]
 fn formata_sem_trocar_os_caracteres() {
-    assert_eq!(formatar_cnpj(NUMERICO), "11.222.333/0001-81");
-    assert_eq!(formatar_cnpj(ALFANUMERICO), "12.ABC.345/01DE-35");
-    assert_eq!(formatar_cnpj("12abc34501de35"), "12.ABC.345/01DE-35");
+    let mut buf = String::new();
+    Cnpj::format(NUMERICO, &mut buf);
+    assert_eq!(buf, "11.222.333/0001-81");
+    Cnpj::format(ALFANUMERICO, &mut buf);
+    assert_eq!(buf, "12.ABC.345/01DE-35");
+    Cnpj::format("12abc34501de35", &mut buf);
+    assert_eq!(buf, "12.ABC.345/01DE-35");
 }
 
 #[test]
 fn formatacao_preserva_valores_fora_do_padrao() {
+    let mut buf = String::new();
     for valor in [
         "",
         "123",
@@ -187,7 +192,8 @@ fn formatacao_preserva_valores_fora_do_padrao() {
         "123456789012345",
         "1234567890123é",
     ] {
-        assert_eq!(formatar_cnpj(valor), valor);
+        Cnpj::format(valor, &mut buf);
+        assert_eq!(buf, valor);
     }
 }
 

@@ -1,11 +1,10 @@
 //! CNPJ: 12 caracteres alfanuméricos seguidos de 2 dígitos verificadores (NT 2026.004 / Módulo 11).
 
-use super::dv::modulo11;
-use std::{borrow::Borrow, fmt, path::Path, str::FromStr, sync::Arc};
+use std::{borrow::Borrow, fmt, fmt::Write, path::Path, str::FromStr, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{EFDError, EFDResult, ResultExt};
+use crate::{EFDError, EFDResult, ResultExt, modulo11};
 
 const CNPJ_LEN: usize = 14;
 const CNPJ_BASE_LEN: usize = 12;
@@ -77,11 +76,23 @@ impl Cnpj {
         &self.as_str()[..8]
     }
 
+    /// Escreve a base `XX.XXX.XXX` em `buf`; preserva o valor original fora do padrão.
+    pub fn format_base(valor: &str, buf: &mut impl fmt::Write) -> fmt::Result {
+        match Self::new(valor) {
+            Some(c) => {
+                let s = c.as_str();
+                write!(buf, "{}.{}.{}", &s[..2], &s[2..5], &s[5..8])
+            }
+            None => buf.write_str(valor),
+        }
+    }
+
     /// CNPJ base formatado (`XX.XXX.XXX`).
     #[inline]
     pub fn base_formatada(&self) -> String {
-        let s = self.as_str();
-        format!("{}.{}.{}", &s[..2], &s[2..5], &s[5..8])
+        let mut buf = String::new();
+        let _ = Self::format_base(self.as_str(), &mut buf);
+        buf
     }
 
     /// Ordem de estabelecimento (4 caracteres: posições `8..12`).
@@ -96,18 +107,32 @@ impl Cnpj {
         &self.as_str()[12..14]
     }
 
-    /// Formatação padrão `AA.AAA.AAA/AAAA-DD`.
+    /// Escreve `AA.AAA.AAA/AAAA-DD` em `buf`; preserva o valor original fora do padrão.
+    pub fn format(valor: &str, buf: &mut String) {
+        buf.clear();
+        match Self::new(valor) {
+            Some(c) => {
+                let s = c.as_str();
+                let _ = write!(
+                    buf,
+                    "{}.{}.{}/{}-{}",
+                    &s[..2],
+                    &s[2..5],
+                    &s[5..8],
+                    &s[8..12],
+                    &s[12..14]
+                );
+            }
+            None => buf.push_str(valor),
+        }
+    }
+
+    /// Formatação padrão `AA.AAA.AAA/AAAA-DD` (caminhos frios).
     #[inline]
     pub fn formatado(&self) -> String {
-        let s = self.as_str();
-        format!(
-            "{}.{}.{}/{}-{}",
-            &s[..2],
-            &s[2..5],
-            &s[5..8],
-            &s[8..12],
-            &s[12..14]
-        )
+        let mut buf = String::new();
+        Self::format(self.as_str(), &mut buf);
+        buf
     }
 
     /// Verifica se não é sequência repetida (ex.: `00000000000000`) e se os 2 DVs conferem.
@@ -121,41 +146,6 @@ impl Cnpj {
 /// DV do CNPJ em ASCII (`valor = byte - b'0'`, pesos `2..=9` cíclicos da direita para a esquerda).
 pub fn calcular_dv_cnpj(base: &[u8]) -> u8 {
     b'0' + modulo11(base, (2u32..=9).cycle()) as u8
-}
-
-/// Formata 14 caracteres alfanuméricos como `AA.AAA.AAA/AAAA-DD`; preserva qualquer outro valor.
-pub fn formatar_cnpj(valor: &str) -> String {
-    let trimmed = valor.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut buf = [0u8; CNPJ_LEN];
-    let mut len = 0usize;
-
-    for b in trimmed.bytes() {
-        if is_cnpj_separator(b) {
-            continue;
-        }
-        if len == CNPJ_LEN || !b.is_ascii_alphanumeric() {
-            return trimmed.to_string();
-        }
-        buf[len] = b.to_ascii_uppercase();
-        len += 1;
-    }
-
-    if len != CNPJ_LEN {
-        return trimmed.to_string();
-    }
-
-    let s = std::str::from_utf8(&buf).unwrap_or(trimmed);
-    format!(
-        "{}.{}.{}/{}-{}",
-        &s[..2],
-        &s[2..5],
-        &s[5..8],
-        &s[8..12],
-        &s[12..14]
-    )
 }
 
 /// Validação e normalização de campos CNPJ em registros EFD.

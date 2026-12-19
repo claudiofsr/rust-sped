@@ -75,7 +75,7 @@ fn test_executar_programa() -> EFDResult<()> {
     assert_eq!(all_lines[22].registro, "C170".into());
     assert_eq!(
         all_lines[22].chave_doc,
-        "74-3014-23.125.825/8364-49-12-016-867.204.387-416.648.086-8".into()
+        "74301423125825836449120168672043874166480868".into()
     );
     assert!(all_lines[22].valor_item.is_some_and(|v| v == dec!(27256.0)));
     assert_eq!(all_lines[45].num_linha_efd, Some(193));

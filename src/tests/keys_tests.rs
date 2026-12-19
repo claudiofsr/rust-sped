@@ -116,13 +116,10 @@ fn normalizar_aceita_chave_crua_e_alfanumerica() {
 
 #[test]
 fn normalizar_aceita_chave_formatada_pelo_programa() {
-    let mut d = doc(K1, None, None);
-    d.format();
-    assert_ne!(
-        d.chave_doc.as_ref(),
-        K1,
-        "format() deveria ter inserido separadores"
-    );
+    let mut formatada = String::new();
+    Chave::format(K1, &mut formatada);
+    let d = doc(&formatada, None, None);
+    assert_ne!(d.chave_doc.as_ref(), K1);
     assert_eq!(
         normalizar_chave(&d.chave_doc).as_ref().map(Chave::as_str),
         Some(K1)
@@ -180,12 +177,10 @@ fn chaves_sao_unicas_ordenadas_e_ignoram_invalidas() {
 
 #[test]
 fn chave_formatada_e_crua_do_mesmo_documento_contam_uma_vez() {
-    let mut formatada = doc(K1, None, None);
-    formatada.format();
-    let docs = vec![doc(K1, None, None), formatada];
-
-    let chaves = extrair_chaves(&docs, &AppConfig::default());
-    assert_eq!(chaves.len(), 1);
+    let mut formatada = String::new();
+    Chave::format(K1, &mut formatada);
+    let docs = vec![doc(K1, None, None), doc(&formatada, None, None)];
+    assert_eq!(extrair_chaves(&docs, &AppConfig::default()).len(), 1);
 }
 
 #[test]

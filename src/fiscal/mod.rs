@@ -8,5 +8,6 @@ mod cnpj;
 mod cpf;
 mod dv;
 mod modelo_doc;
+mod ncm;
 
-pub use self::{chave::*, cnpj::*, cpf::*, modelo_doc::*};
+pub use self::{chave::*, cnpj::*, cpf::*, dv::*, modelo_doc::*, ncm::*};

@@ -8,8 +8,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use super::Chave;
-use crate::EFDError;
+use crate::{Chave, EFDError};
 
 /// Modelo oficial de documento fiscal eletrônico ou convencional (Tabela 4.1.1 SPED / DF-e).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -294,14 +293,44 @@ impl ModeloDoc {
         }
     }
 
+    /// Escreve `"COD - Descrição"` em `buf`; preserva valores já descritivos ou atípicos.
+    /// Códigos catalogados são resolvidos em pilha, sem alocação no heap.
+    pub fn format(valor: &str, buf: &mut String) {
+        buf.clear();
+        let trimmed = valor.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if trimmed.len() > 2 || !trimmed.is_ascii() {
+            buf.push_str(valor);
+            return;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut code = [0u8; 2];
+        let n = if bytes.len() == 1 && bytes[0].is_ascii_digit() {
+            code[0] = b'0';
+            code[1] = bytes[0];
+            2
+        } else {
+            for (i, &b) in bytes.iter().enumerate() {
+                code[i] = b.to_ascii_uppercase();
+            }
+            bytes.len()
+        };
+        let codigo = std::str::from_utf8(&code[..n]).unwrap_or(trimmed);
+        let descricao = Self::from_normalized_code(codigo).descricao();
+        buf.push_str(codigo);
+        if !descricao.is_empty() {
+            buf.push_str(" - ");
+            buf.push_str(descricao);
+        }
+    }
+
     /// Retorna `"COD - Descrição"` para modelos catalogados, ou o código literal se atípico.
     pub fn descricao_com_codigo(&self) -> String {
-        let desc = self.descricao();
-        if desc.is_empty() {
-            self.code().to_string()
-        } else {
-            format!("{} - {desc}", self.code())
-        }
+        let mut buf = String::new();
+        Self::format(self.code(), &mut buf);
+        buf
     }
 
     /// Indica se o código representa um Documento Fiscal Eletrônico (DF-e) com chave de 44 caracteres.

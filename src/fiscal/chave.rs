@@ -2,13 +2,13 @@
 //! compatível com CNPJ numérico e alfanumérico (NT 2026.004 / IN RFB 2.229/2024).
 
 use std::{
-    borrow::Borrow, collections::HashSet, error::Error, fmt, ops::ControlFlow, str::FromStr,
+    borrow::Borrow, collections::HashSet, error::Error, fmt, fmt::Write, ops::ControlFlow,
+    str::FromStr,
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use super::{Cnpj, ModeloDoc, dv::modulo11};
-use crate::{EFDError, EFDResult};
+use crate::{Cnpj, EFDError, EFDResult, ModeloDoc, modulo11};
 
 pub const TAMANHO_CHAVE: usize = 44;
 
@@ -97,29 +97,43 @@ impl Chave {
         self.try_as_str().unwrap_or_default()
     }
 
-    /// Formatação pontuada para exibição em relatórios/planilhas, sem aspas nem apóstrofos.
+    /// Escreve a chave pontuada em `buf`; preserva o valor original fora do padrão.
+    pub fn format(valor: &str, buf: &mut String) {
+        buf.clear();
+        match Self::from_raw(valor) {
+            Some(c) => {
+                let s = c.as_str();
+                let _ = write!(
+                    buf,
+                    "{}-{}-{}.{}.{}/{}-{}-{}-{}-{}.{}.{}-{}.{}.{}-{}",
+                    &s[0..2],
+                    &s[2..6],
+                    &s[6..8],
+                    &s[8..11],
+                    &s[11..14],
+                    &s[14..18],
+                    &s[18..20],
+                    &s[20..22],
+                    &s[22..25],
+                    &s[25..28],
+                    &s[28..31],
+                    &s[31..34],
+                    &s[34..37],
+                    &s[37..40],
+                    &s[40..43],
+                    &s[43..]
+                );
+            }
+            None => buf.push_str(valor),
+        }
+    }
+
+    /// Formatação pontuada para exibição (caminhos frios).
     #[inline]
     pub fn formatado(&self) -> String {
-        let s = self.as_str();
-        format!(
-            "{}-{}-{}.{}.{}/{}-{}-{}-{}-{}.{}.{}-{}.{}.{}-{}",
-            &s[0..2],
-            &s[2..6],
-            &s[6..8],
-            &s[8..11],
-            &s[11..14],
-            &s[14..18],
-            &s[18..20],
-            &s[20..22],
-            &s[22..25],
-            &s[25..28],
-            &s[28..31],
-            &s[31..34],
-            &s[34..37],
-            &s[37..40],
-            &s[40..43],
-            &s[43..]
-        )
+        let mut buf = String::new();
+        Self::format(self.as_str(), &mut buf);
+        buf
     }
 
     /// Código IBGE da UF emitente (posições 0..2).

@@ -65,7 +65,7 @@ fn main() -> EFDResult<()> {
     assert_eq!(all_lines[20].registro, "C170".into());
     assert_eq!(
         all_lines[20].chave_doc,
-        "90-0315-29.446.564/7701-69-19-048-060.204.494-849.351.589-8".into()
+        "90031529446564770169190480602044948493515898".into()
     );
     assert_eq!(all_lines[20].valor_item, Some(dec!(38752.0)));
     assert_eq!(all_lines[40].num_linha_efd, Some(178));

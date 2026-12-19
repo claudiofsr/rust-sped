@@ -41,7 +41,9 @@ fn doc_com_chave(chave: &str, formatar: bool) -> DocsFiscais {
         ..Default::default()
     };
     if formatar {
-        doc.format();
+        let mut buf = String::new();
+        crate::Chave::format(chave, &mut buf);
+        doc.chave_doc = Arc::from(buf.as_str());
     }
     doc
 }
@@ -264,7 +266,7 @@ fn chave_formatada_do_excel_tem_largura_justa() {
 
     let crua = doc_com_chave(CHAVE_44, false);
     let larguras = medir_larguras(&[crua], headers, &formats, FONT_SIZE, HEADER_FONT_SIZE).unwrap();
-    assert!(aprox(larguras[idx], 62.0), "{}", larguras[idx]);
+    assert!(aprox(larguras[idx], 75.0), "{}", larguras[idx]);
 }
 
 #[test]
@@ -294,7 +296,7 @@ fn a_largura_acompanha_o_maior_valor_de_todas_as_linhas() {
     .unwrap();
 
     assert!(ambas[idx] > so_curta[idx]);
-    assert!(aprox(ambas[idx], 62.0));
+    assert!(aprox(ambas[idx], 75.0));
 }
 
 #[test]

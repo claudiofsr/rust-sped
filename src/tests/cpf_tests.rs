@@ -26,8 +26,11 @@ fn cpf_rejeita_dv_incorreto_e_repetido() {
     assert!(Cpf::parse_valido("111.111.111-11").is_err());
     assert!(Cpf::parse_valido("123.456.789-00").is_err());
     assert!(Cpf::new("123").is_none());
-    assert_eq!(formatar_cpf("12a34567b89"), "12A.345.67B-89");
-    assert_eq!(formatar_cpf("999"), "999");
+    let mut buf = String::new();
+    Cpf::format("12a34567b89", &mut buf);
+    assert_eq!(buf, "12A.345.67B-89");
+    Cpf::format("999", &mut buf);
+    assert_eq!(buf, "999");
 }
 
 #[test]

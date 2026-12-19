@@ -6,13 +6,13 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use rust_decimal_macros::dec;
 use rust_xlsxwriter::{ExcelDateTime, Worksheet, serialize_option_datetime_to_excel};
 use serde::{Deserialize, Serialize, Serializer};
-use std::{fmt::Write as _, sync::Arc};
+use std::{fmt::Write, sync::Arc};
 use struct_iterable::Iterable;
 
 use crate::{
-    Chave, CodigoDoCredito, CodigoSituacaoTributaria, ColumnFormat, EFDError, EFDResult,
-    ExcelExtension, FieldKind, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, OverflowGuard,
-    TipoDeCredito, TipoDeOperacao, TipoDoItem, formatar_cnpj, formatar_cpf,
+    Chave, Cnpj, CodigoDoCredito, CodigoSituacaoTributaria, ColumnFormat, Cpf, EFDError, EFDResult,
+    ExcelExtension, FieldKind, IndicadorDeOrigem, MesesDoAno, ModeloDoc, NaturezaBaseCalculo, Ncm,
+    OverflowGuard, TipoDeCredito, TipoDeOperacao, TipoDoItem,
 };
 
 #[derive(Debug, Clone)]
@@ -37,7 +37,10 @@ pub struct DocsFiscais {
     )]
     pub num_linha_efd: Option<usize>,
 
-    #[serde(rename = "CNPJ dos Estabelecimentos do Contribuinte")]
+    #[serde(
+        rename = "CNPJ dos Estabelecimentos do Contribuinte",
+        serialize_with = "serialize_cnpj"
+    )]
     pub estabelecimento_cnpj: Arc<str>,
 
     #[serde(rename = "Nome do Contribuinte")]
@@ -107,10 +110,10 @@ pub struct DocsFiscais {
     )]
     pub natureza_bc: Option<NaturezaBaseCalculo>,
 
-    #[serde(rename = "CNPJ do Participante")]
+    #[serde(rename = "CNPJ do Participante", serialize_with = "serialize_cnpj")]
     pub participante_cnpj: Arc<str>,
 
-    #[serde(rename = "CPF do Participante")]
+    #[serde(rename = "CPF do Participante", serialize_with = "serialize_cpf")]
     pub participante_cpf: Arc<str>,
 
     #[serde(rename = "Nome do Participante")]
@@ -122,12 +125,15 @@ pub struct DocsFiscais {
     )]
     pub num_doc: Option<usize>,
 
-    #[serde(rename = "Chave do Documento")]
+    #[serde(rename = "Chave do Documento", serialize_with = "serialize_chave")]
     pub chave_doc: Arc<str>,
 
     //#[serde(rename = "Verificação da Chave")]
     //pub verificacao_chave: Arc<str>,
-    #[serde(rename = "Modelo do Documento Fiscal")]
+    #[serde(
+        rename = "Modelo do Documento Fiscal",
+        serialize_with = "serialize_modelo"
+    )]
     pub modelo_doc_fiscal: Arc<str>,
 
     #[serde(
@@ -142,7 +148,7 @@ pub struct DocsFiscais {
     #[serde(rename = "Descrição do Item")]
     pub descr_item: Arc<str>,
 
-    #[serde(rename = "Código NCM")]
+    #[serde(rename = "Código NCM", serialize_with = "serialize_ncm")]
     pub cod_ncm: Arc<str>,
 
     #[serde(rename = "Natureza da Operação/Prestação")]
@@ -329,6 +335,48 @@ fn formatar_decimal_csv(decimal: Decimal, buf: &mut String) {
         buf.push_str(".0");
     }
 }
+/// Serializa CNPJ formatado para exibição (CSV/XLSX/auto_fit).
+fn serialize_cnpj<S: Serializer>(valor: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut buf = String::new();
+    Cnpj::format(valor, &mut buf);
+    serializer.serialize_str(&buf)
+}
+
+fn serialize_cpf<S: Serializer>(valor: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut buf = String::new();
+    Cpf::format(valor, &mut buf);
+    serializer.serialize_str(&buf)
+}
+
+fn serialize_ncm<S: Serializer>(valor: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut buf = String::new();
+    Ncm::format(valor, &mut buf);
+    serializer.serialize_str(&buf)
+}
+
+fn serialize_chave<S: Serializer>(valor: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut buf = String::new();
+    Chave::format(valor, &mut buf);
+    serializer.serialize_str(&buf)
+}
+
+fn serialize_modelo<S: Serializer>(valor: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut buf = String::new();
+    ModeloDoc::format(valor, &mut buf);
+    serializer.serialize_str(&buf)
+}
+
+/// Preenche um campo CSV com o valor formatado, reutilizando `buf`.
+#[inline]
+fn push_formatado(
+    record: &mut StringRecord,
+    buf: &mut String,
+    valor: &str,
+    formatar: fn(&str, &mut String),
+) {
+    formatar(valor, buf);
+    record.push_field(buf.as_str());
+}
 
 /// Escritor direto para `DocsFiscais` com bloqueio de transbordamento em passagem única.
 struct DiretaWriter<'a> {
@@ -371,6 +419,15 @@ impl<'a> DiretaWriter<'a> {
             Some(s) => self.write_str(s),
             None => self.write_str(""),
         }
+    }
+    fn write_formatado(
+        &mut self,
+        valor: &str,
+        buf: &mut String,
+        formatar: fn(&str, &mut String),
+    ) -> EFDResult<()> {
+        formatar(valor, buf);
+        self.write_str(buf.as_str())
     }
 
     fn write_fmt_opt<T, F>(&mut self, opt: Option<T>, buf: &mut String, fill: F) -> EFDResult<()>
@@ -472,7 +529,7 @@ impl DocsFiscais {
         push_display(record, buf, Some(self.linhas));
         record.push_field(&self.arquivo_efd);
         push_display(record, buf, self.num_linha_efd);
-        record.push_field(&self.estabelecimento_cnpj);
+        push_formatado(record, buf, &self.estabelecimento_cnpj, Cnpj::format);
         record.push_field(&self.estabelecimento_nome);
         push_display(record, buf, self.periodo_de_apuracao);
         push_display(record, buf, self.ano);
@@ -486,12 +543,12 @@ impl DocsFiscais {
         push_display(record, buf, self.cst.map(|c| c as u16));
         push_display(record, buf, self.cfop);
         push_display(record, buf, self.natureza_bc.map(|n| n as u16));
-        record.push_field(&self.participante_cnpj);
-        record.push_field(&self.participante_cpf);
+        push_formatado(record, buf, &self.participante_cnpj, Cnpj::format);
+        push_formatado(record, buf, &self.participante_cpf, Cpf::format);
         record.push_field(&self.participante_nome);
         push_display(record, buf, self.num_doc);
-        record.push_field(&self.chave_doc);
-        record.push_field(&self.modelo_doc_fiscal);
+        push_formatado(record, buf, &self.chave_doc, Chave::format);
+        push_formatado(record, buf, &self.modelo_doc_fiscal, ModeloDoc::format);
         push_display(record, buf, self.num_item);
         match self.tipo_item {
             Some(tipo) => {
@@ -502,7 +559,7 @@ impl DocsFiscais {
             None => record.push_field(""),
         }
         record.push_field(&self.descr_item);
-        record.push_field(&self.cod_ncm);
+        push_formatado(record, buf, &self.cod_ncm, Ncm::format);
         record.push_field(&self.nat_operacao);
         record.push_field(&self.complementar);
         record.push_field(&self.nome_da_conta);
@@ -533,7 +590,7 @@ impl DocsFiscais {
         w.write_number_opt(Some(self.linhas as f64))?;
         w.write_str(&self.arquivo_efd)?;
         w.write_number_opt(self.num_linha_efd.map(|v| v as f64))?;
-        w.write_str(&self.estabelecimento_cnpj)?;
+        w.write_formatado(&self.estabelecimento_cnpj, buf, Cnpj::format)?;
         w.write_str(&self.estabelecimento_nome)?;
         w.write_date_opt(self.periodo_de_apuracao)?;
         w.write_number_opt(self.ano.map(f64::from))?;
@@ -561,16 +618,16 @@ impl DocsFiscais {
                 let _ = write!(b, "{nat}");
             }
         })?;
-        w.write_str(&self.participante_cnpj)?;
-        w.write_str(&self.participante_cpf)?;
+        w.write_formatado(&self.participante_cnpj, buf, Cnpj::format)?;
+        w.write_formatado(&self.participante_cpf, buf, Cpf::format)?;
         w.write_str(&self.participante_nome)?;
         w.write_number_opt(self.num_doc.map(|v| v as f64))?;
-        w.write_str(&self.chave_doc)?;
-        w.write_str(&self.modelo_doc_fiscal)?;
+        w.write_formatado(&self.chave_doc, buf, Chave::format)?;
+        w.write_formatado(&self.modelo_doc_fiscal, buf, ModeloDoc::format)?;
         w.write_number_opt(self.num_item.map(f64::from))?;
         w.write_str_opt(self.tipo_item.map(TipoDoItem::as_str))?;
         w.write_str(&self.descr_item)?;
-        w.write_str(&self.cod_ncm)?;
+        w.write_formatado(&self.cod_ncm, buf, Ncm::format)?;
         w.write_str(&self.nat_operacao)?;
         w.write_str(&self.complementar)?;
         w.write_str(&self.nome_da_conta)?;
@@ -596,19 +653,13 @@ impl DocsFiscais {
         record.iter().map(str::to_string).collect()
     }
 
-    /// Retorna o CNPJ Base (10 primeiros dígitos com formatação).
+    /// Retorna o CNPJ Base formatado (`XX.XXX.XXX`) a partir do valor cru.
     ///
-    /// Retorna CompactString para evitar alocação na Heap (Zero-Allocation para strings curtas).
-    ///
-    /// ### Exemplo
-    ///
-    /// `"12.345.678/0001-12" --> "12.345.678"`
+    /// Independente de ordem: não fatia um campo já formatado.
     pub fn get_cnpj_base(&self) -> CompactString {
-        let base = self
-            .estabelecimento_cnpj
-            .get(0..10)
-            .unwrap_or(&self.estabelecimento_cnpj);
-        CompactString::new(base)
+        let mut base = CompactString::new("");
+        let _ = Cnpj::format_base(&self.estabelecimento_cnpj, &mut base);
+        base
     }
 
     /// Verifica se o campo CST está preenchido (se é um Enum válido).
@@ -669,66 +720,6 @@ impl DocsFiscais {
             && !self.cfop_de_venda_de_imobilizado()
             && !self.aliquota_de_receita_financeira()
             && !self.descricao_de_outras_receitas()
-    }
-
-    /// Formatação dos campos.
-    /// Como Arc<str> é imutável, criamos novas strings formatadas e reatribuímos.
-    ///
-    /// 44 digits: exemplo NFe: 01234567890123456789012345678901234567890123
-    /// --> 01-2345-67.890.123/4567-89-01-234-567.890.123-456.789.012-3
-    ///
-    /// 14 digits: exemplo CNPJ: 01234567000890
-    /// --> 01.234.567/0008-90
-    ///
-    /// 11 digits: exemplo CPF: 12345678901
-    /// --> 123.456.789-01
-    ///
-    ///  8 digits: exemplo NCM: 01234567
-    /// --> 0123.45.67
-    pub fn format(&mut self) {
-        // Helper para formatar e substituir apenas se necessário
-        fn format_if_needed<F>(
-            target: &mut Arc<str>,
-            len_check: usize,
-            predicate: fn(char) -> bool,
-            formatter: F,
-        ) where
-            F: Fn(&str) -> String,
-        {
-            if target.len() == len_check && target.chars().all(predicate) {
-                // formatter retorna String, Arc::from toma posse sem cópia extra se possível
-                *target = Arc::from(formatter(target));
-            }
-        }
-
-        format_if_needed(
-            &mut self.estabelecimento_cnpj,
-            14,
-            |c| c.is_ascii_alphanumeric(),
-            formatar_cnpj,
-        );
-        format_if_needed(
-            &mut self.participante_cnpj,
-            14,
-            |c| c.is_ascii_alphanumeric(),
-            formatar_cnpj,
-        );
-        format_if_needed(
-            &mut self.participante_cpf,
-            11,
-            |c| c.is_ascii_alphanumeric(),
-            formatar_cpf,
-        );
-        format_if_needed(
-            &mut self.cod_ncm,
-            8,
-            |c| c.is_ascii_alphanumeric(),
-            |s| format!("{}.{}.{}", &s[0..4], &s[4..6], &s[6..8]),
-        );
-
-        if let Some(chave) = Chave::from_raw(&self.chave_doc) {
-            self.chave_doc = Arc::from(chave.formatado());
-        }
     }
 }
 

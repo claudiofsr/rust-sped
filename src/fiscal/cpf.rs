@@ -1,11 +1,10 @@
 //! CPF: 9 caracteres seguidos de 2 dígitos verificadores (Módulo 11 com pesos crescentes 2..).
 
-use super::dv::modulo11;
-use std::{borrow::Borrow, fmt, str::FromStr};
+use std::{borrow::Borrow, fmt, fmt::Write, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{EFDError, EFDResult};
+use crate::{EFDError, EFDResult, modulo11};
 
 const CPF_LEN: usize = 11;
 const CPF_BASE_LEN: usize = 9;
@@ -77,11 +76,24 @@ impl Cpf {
         &self.as_str()[9..11]
     }
 
-    /// Formatação padrão `XXX.XXX.XXX-XX`.
+    /// Escreve `XXX.XXX.XXX-XX` em `buf`; preserva o valor original fora do padrão.
+    pub fn format(valor: &str, buf: &mut String) {
+        buf.clear();
+        match Self::new(valor) {
+            Some(c) => {
+                let s = c.as_str();
+                let _ = write!(buf, "{}.{}.{}-{}", &s[..3], &s[3..6], &s[6..9], &s[9..11]);
+            }
+            None => buf.push_str(valor),
+        }
+    }
+
+    /// Formatação padrão `XXX.XXX.XXX-XX` (caminhos frios).
     #[inline]
     pub fn formatado(&self) -> String {
-        let s = self.as_str();
-        format!("{}.{}.{}-{}", &s[..3], &s[3..6], &s[6..9], &s[9..11])
+        let mut buf = String::new();
+        Self::format(self.as_str(), &mut buf);
+        buf
     }
 
     /// Verifica se não é sequência repetida (ex.: `00000000000`, `11111111111`) e se os 2 DVs conferem.
@@ -95,34 +107,6 @@ impl Cpf {
 /// DV do CPF em Módulo 11 (pesos crescentes `2..` da direita para a esquerda).
 pub fn calcular_dv_cpf(base: &[u8]) -> u8 {
     b'0' + modulo11(base, 2u32..) as u8
-}
-
-/// Formata 11 caracteres alfanuméricos como `XXX.XXX.XXX-XX`; preserva qualquer outro valor.
-pub fn formatar_cpf(valor: &str) -> String {
-    let trimmed = valor.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut buf = [0u8; CPF_LEN];
-    let mut len = 0usize;
-
-    for b in trimmed.bytes() {
-        if is_cpf_separator(b) {
-            continue;
-        }
-        if len == CPF_LEN || !b.is_ascii_alphanumeric() {
-            return trimmed.to_string();
-        }
-        buf[len] = b.to_ascii_uppercase();
-        len += 1;
-    }
-
-    if len != CPF_LEN {
-        return trimmed.to_string();
-    }
-
-    let s = std::str::from_utf8(&buf).unwrap_or(trimmed);
-    format!("{}.{}.{}-{}", &s[..3], &s[3..6], &s[6..9], &s[9..11])
 }
 
 impl AsRef<str> for Cpf {
