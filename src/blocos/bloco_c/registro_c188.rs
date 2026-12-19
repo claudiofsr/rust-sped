@@ -2,6 +2,7 @@ use crate::{EFDError, EFDResult, ResultExt, SpedParser, StringParser, impl_reg_m
 use compact_str::CompactString;
 use std::path::Path;
 
+const EXPECTED_FIELDS: usize = 5;
 const REGISTRO: &str = "C188";
 
 #[derive(Debug, Clone)]
@@ -30,13 +31,13 @@ impl SpedParser for RegistroC188 {
     fn parse_reg(file_path: &Path, line_number: usize, fields: &[&str]) -> EFDResult<Self::Output> {
         let len: usize = fields.len();
 
-        // O registro C188 possui 2 campos de dados + 2 delimitadores = 4.
-        if len != 4 {
+        // O registro C188 possui 3 campos (REG, NUM_PROC, IND_PROC) + 2 delimitadores = 5.
+        if len != EXPECTED_FIELDS {
             return Err(EFDError::InvalidFieldCount {
                 arquivo: file_path.to_path_buf(),
                 linha_num: line_number,
                 registro: REGISTRO.into(),
-                tamanho_esperado: 4,
+                tamanho_esperado: EXPECTED_FIELDS,
                 tamanho_encontrado: len,
             })
             .loc();

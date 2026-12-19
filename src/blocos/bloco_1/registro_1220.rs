@@ -6,6 +6,7 @@ use compact_str::CompactString;
 use rust_decimal::Decimal;
 use std::path::Path;
 
+const EXPECTED_FIELDS: usize = 7;
 const REGISTRO: &str = "1220";
 
 #[derive(Debug, Clone)]
@@ -36,14 +37,14 @@ impl SpedParser for Registro1220 {
     fn parse_reg(file_path: &Path, line_number: usize, fields: &[&str]) -> EFDResult<Self::Output> {
         let len: usize = fields.len();
 
-        // O registro 1220 possui 4 campos de dados (PER_APU_CRED, ORIG_CRED, COD_CRED, VL_CRED)
-        // + 2 delimitadores = 6.
-        if len != 6 {
+        // O registro 1220 possui 5 campos (REG, PER_APU_CRED, ORIG_CRED, COD_CRED, VL_CRED)
+        // + 2 delimitadores = 7.
+        if len != EXPECTED_FIELDS {
             return Err(EFDError::InvalidFieldCount {
                 arquivo: file_path.to_path_buf(),
                 linha_num: line_number,
                 registro: REGISTRO.into(),
-                tamanho_esperado: 6,
+                tamanho_esperado: EXPECTED_FIELDS,
                 tamanho_encontrado: len,
             })
             .loc();
