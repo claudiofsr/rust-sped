@@ -423,3 +423,56 @@ fn regressao_build_ctrl_credito_ignora_mesmo_mes_com_dt_ini_midmonth() {
     );
     assert!(msg.contains("01/2024") && msg.contains("12/2023"));
 }
+
+#[test]
+fn regressao_c880_herda_dt_doc_do_pai_c860() {
+    let ctx = create_mock_context(); // periodo_de_apuracao = 2023-01-01
+
+    let c860 = RegistroC860 {
+        nivel: 3,
+        bloco: 'C',
+        registro: "C860".into(),
+        line_number: 20,
+        cod_mod: Some("59".into()),
+        nr_sat: Some("000000001".into()),
+        dt_doc: NaiveDate::from_ymd_opt(2024, 3, 15),
+        doc_ini: Some("1".into()),
+        doc_fim: Some("10".into()),
+    };
+    let c880 = RegistroC880 {
+        nivel: 4,
+        bloco: 'C',
+        registro: "C880".into(),
+        line_number: 21,
+        cod_item: None,
+        cfop: Some(5102),
+        vl_item: Some(dec!(100.00)),
+        vl_desc: None,
+        cst_pis: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        quant_bc_pis: None,
+        aliq_pis_quant: None,
+        vl_pis: Some(dec!(1.65)),
+        cst_cofins: Some(CodigoSituacaoTributaria::OperTribAliqBasica),
+        quant_bc_cofins: None,
+        aliq_cofins_quant: None,
+        vl_cofins: Some(dec!(7.60)),
+        cod_cta: None,
+    };
+
+    // Com C860 presente: herda dt_doc = 15/03/2024
+    let mut docs = Vec::new();
+    BlocoCExtractor::default().process(
+        &[BlocoC::RC860(c860), BlocoC::RC880(c880.clone())],
+        &ctx,
+        &mut docs,
+    );
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0].registro.as_ref(), "C880");
+    assert_eq!(docs[0].data_emissao, NaiveDate::from_ymd_opt(2024, 3, 15));
+
+    // C880 isolado (sem C860): mantém o registro usando o período de apuração como fallback
+    let mut docs_isolado = Vec::new();
+    BlocoCExtractor::default().process(&[BlocoC::RC880(c880)], &ctx, &mut docs_isolado);
+    assert_eq!(docs_isolado.len(), 1);
+    assert_eq!(docs_isolado[0].data_emissao, ctx.periodo_de_apuracao);
+}

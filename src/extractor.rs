@@ -1889,9 +1889,17 @@ impl<'a> BlocoCExtractor<'a> {
                     process_child_and_parent!(docs, ctx, self.current_cnpj, r, self.c860);
                 }
 
-                // --- Registros Solo ---
+                // --- Registros C880 (filho de C860, com suporte a registro isolado) ---
                 BlocoC::RC880(r) => {
-                    process_only_child!(docs, ctx, self.current_cnpj, r);
+                    docs.push(
+                        DocsBuilder::from_child_and_parent(
+                            ctx,
+                            r,
+                            self.c860,
+                            self.current_cnpj.clone(),
+                        )
+                        .build(),
+                    );
                 }
 
                 _ => {} // Outros registros do Bloco C não processados para DocsFiscais
