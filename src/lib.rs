@@ -1,0 +1,39 @@
+mod analyze_all;
+mod analyze_one;
+mod args;
+mod blocos;
+mod config;
+mod error;
+mod excel;
+mod extractor;
+mod fiscal;
+mod keys;
+mod macros;
+mod parser;
+mod regex;
+mod sped_file;
+mod spill;
+mod structures;
+mod sysmem;
+mod tabelas;
+mod traits;
+mod utils;
+
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+
+pub use self::{
+    analyze_all::*, analyze_one::*, args::*, blocos::*, config::*, error::*, excel::*,
+    extractor::*, fiscal::*, keys::*, parser::*, regex::*, sped_file::*, structures::*, tabelas::*,
+    traits::*, utils::*,
+};
+
+pub const SMALL_VALUE: Decimal = dec!(0.009); // usado em fn despise_small_values; menor que um centavo
+pub const DELIMITER_CHAR: char = '|';
+pub const ALIQ_BASICA_PIS: Decimal = dec!(1.65);
+pub const ALIQ_BASICA_COF: Decimal = dec!(7.6);
+pub const DECIMAL_VALOR: usize = 2;
+pub const DECIMAL_ALIQ: usize = 4;
+pub const NEWLINE_BYTE: u8 = b'\n';
+pub const DATE_FORMAT: &str = "%d/%m/%Y %H:%M:%S";
+pub const BUFFER_CAPACITY: usize = 8 * 1024 * 1024; // 8MB

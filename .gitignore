@@ -1,0 +1,12 @@
+/target
+/novo
+PISCOFINS*
+EFD_Contribuicoes*
+/efd-contribuicoes*
+*.csv
+*.xlsx
+*.txt
+*.zst
+.vscode
+benchmark.py
+fix*.py
