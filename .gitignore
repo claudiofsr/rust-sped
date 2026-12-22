@@ -7,6 +7,5 @@ EFD_Contribuicoes*
 *.xlsx
 *.txt
 *.zst
-.vscode
 benchmark.py
 fix*.py
