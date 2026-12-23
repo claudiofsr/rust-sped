@@ -249,7 +249,7 @@ pub struct Arguments {
     ///
     /// Para calibrar, divida o "Maximum resident set size" de
     /// `/usr/bin/time -v efd-contribuicoes -r 1` pelo tamanho do arquivo.
-    #[arg(long, value_name = "F", default_value_t = 7.0, help_heading = DESEMPENHO)]
+    #[arg(long, value_name = "F", default_value_t = 8.0, help_heading = DESEMPENHO)]
     pub mem_factor: f64,
 
     /// Limpa a tela do terminal antes da análise.
