@@ -267,6 +267,7 @@ pub fn coletar_chaves(
         files,
         &pool,
         planejamento.arquivos_simultaneos,
+        config.mem_factor,
         |index, arquivo| chaves_do_arquivo(config, &multi, arquivo, index, total),
     )?;
 

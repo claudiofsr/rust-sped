@@ -228,6 +228,7 @@ fn analyze_all_files(
         arquivos_efd,
         pool,
         arquivos_simultaneos,
+        config.mem_factor,
         |index, arquivo| {
             let info = analyze_one_file(&multiprogressbar, arquivo, index, total_files_count)
                 .map_loc(|error| EFDError::AnalyzeFileError {

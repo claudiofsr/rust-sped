@@ -291,3 +291,25 @@ fn ajuste_sem_registro_usa_fallback_de_aliquota() {
         Some(NaturezaBaseCalculo::AjusteReducaoPis)
     );
 }
+
+/// Regressão: a chave de ordenação omitia `cfop`; empates ficavam em ordem
+/// arbitrária (`sort_unstable`), podendo variar entre execuções.
+#[test]
+fn ordenacao_desempata_por_cfop_de_forma_deterministica() {
+    let mut mapa = HashMap::new();
+    for cfop in [Some(5102u16), None, Some(1102)] {
+        mapa.insert(
+            Chaves {
+                cnpj_base: "00.000.000".into(),
+                ano: Some(2024),
+                trimestre: Some(1),
+                mes: Some(MesesDoAno::Janeiro),
+                cfop,
+                ..Default::default()
+            },
+            Valores::default(),
+        );
+    }
+    let cfops: Vec<Option<u16>> = ordenar(mapa).iter().map(|(k, _)| k.cfop).collect();
+    assert_eq!(cfops, vec![None, Some(1102), Some(5102)]);
+}

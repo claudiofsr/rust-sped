@@ -49,40 +49,40 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 
 ## Opções
 
-| Opção | Descrição |
-|---|---|
-| `-f`, `--find` | Lista os arquivos SPED EFD encontrados |
-| `-r`, `--range N [N]` | Seleciona o arquivo X ou o intervalo de X a Y |
-| `-p`, `--csv` | Gera CSV (requer `-r`) |
-| `-n`, `--no-excel` | Não gera Excel (requer `-r`) |
-| `-e`, `--excluir-saidas` | Remove as operações de saída dos detalhes e das chaves |
+| Opção                           | Descrição                                                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `-f`, `--find`                  | Lista os arquivos SPED EFD encontrados                                                                                  |
+| `-r`, `--range N [N]`           | Seleciona o arquivo X ou o intervalo de X a Y                                                                           |
+| `-p`, `--csv`                   | Gera CSV (requer `-r`)                                                                                                  |
+| `-n`, `--no-excel`              | Não gera Excel (requer `-r`)                                                                                            |
+| `-e`, `--excluir-saidas`        | Remove as operações de saída dos detalhes e das chaves                                                                  |
 | `-o`, `--operacoes-de-creditos` | Entre entradas e saídas, retém nos detalhes e nas chaves somente as que geram crédito (com natureza da base de cálculo) |
-| `-t`, `--excluir-cst-49` | No rateio da receita bruta, considera CST 1 a 9 em vez de 1 a 49 |
-| `-m`, `--memory-mode MODO` | Modo de memória do Excel: `low-memory` (padrão), `constant-memory` ou `in-memory` |
-| `-j`, `--jobs N` | Limita o número de workers paralelos |
-| `--mem-factor F` | Estimativa de pico de RAM por tamanho de arquivo (padrão: 6) |
-| `-s`, `--stream` | Ativa o modo streaming |
-| `--xlsx-mensal` | Gera um Excel completo por arquivo (requer `-s`) |
-| `--concat-csv` | Gera um CSV final único (requer `-s` e `-p`) |
-| `-k`, `--keys` | Extrai somente as chaves de acesso (requer `-r`) |
-| `-y`, `--keys-lines [N]` | Divide as chaves por tipo, com até N linhas por arquivo (padrão: 999; requer `-k`) |
-| `-c`, `--clear-terminal` | Limpa a tela antes da análise |
-| `-d`, `--debug` | Exibe mensagens de depuração |
-| `-g`, `--generate SHELL` | Gera o script de autocompletar |
-| `-X`, `--exemplos` | Exibe exemplos completos e típicos de uso (dados fictícios) |
-| `-h`, `--help` | Exibe a ajuda resumida (`-h`) ou detalhada (`--help`) |
-| `-V`, `--version` | Exibe a versão |
+| `-t`, `--excluir-cst-49`        | No rateio da receita bruta, considera CST 1 a 9 em vez de 1 a 49                                                        |
+| `-m`, `--memory-mode MODO`      | Modo de memória do Excel: `low-memory` (padrão), `constant-memory` ou `in-memory`                                       |
+| `-j`, `--jobs N`                | Limita o número de workers paralelos                                                                                    |
+| `--mem-factor F`                | Estimativa de pico de RAM por tamanho de arquivo (padrão: 7)                                                            |
+| `-s`, `--stream`                | Ativa o modo streaming                                                                                                  |
+| `--xlsx-mensal`                 | Gera um Excel completo por arquivo (requer `-s`)                                                                        |
+| `--concat-csv`                  | Gera um CSV final único (requer `-s` e `-p`)                                                                            |
+| `-k`, `--keys`                  | Extrai somente as chaves de acesso (requer `-r`)                                                                        |
+| `-y`, `--keys-lines [N]`        | Divide as chaves por tipo, com até N linhas por arquivo (padrão: 999; requer `-k`)                                      |
+| `-c`, `--clear-terminal`        | Limpa a tela antes da análise                                                                                           |
+| `-d`, `--debug`                 | Exibe mensagens de depuração                                                                                            |
+| `-g`, `--generate SHELL`        | Gera o script de autocompletar                                                                                          |
+| `-X`, `--exemplos`              | Exibe exemplos completos e típicos de uso (dados fictícios)                                                             |
+| `-h`, `--help`                  | Exibe a ajuda resumida (`-h`) ou detalhada (`--help`)                                                                   |
+| `-V`, `--version`               | Exibe a versão                                                                                                          |
 
 ## Arquivos gerados
 
-| Caminho | Conteúdo |
-|---|---|
-| `novo/Info do Contribuinte EFD Contribuicoes.xlsx` | Planilha Excel |
-| `novo/Info do Contribuinte EFD Contribuicoes.csv` | CSV (com `-p`; no streaming, também requer `--concat-csv`) |
-| `efd-contribuicoes-output.txt` | Resumo da execução, no diretório atual |
-| `novo/spill/` | Arquivos intermediários e por EFD do modo streaming |
-| `novo/chaves.txt` | Chaves de acesso (`-k`) |
-| `novo/chaves-<tipo>-parte<NN>.txt` | Chaves divididas por tipo (`-k -y`) |
+| Caminho                                            | Conteúdo                                                   |
+| -------------------------------------------------- | ---------------------------------------------------------- |
+| `novo/Info do Contribuinte EFD Contribuicoes.xlsx` | Planilha Excel                                             |
+| `novo/Info do Contribuinte EFD Contribuicoes.csv`  | CSV (com `-p`; no streaming, também requer `--concat-csv`) |
+| `efd-contribuicoes-output.txt`                     | Resumo da execução, no diretório atual                     |
+| `novo/spill/`                                      | Arquivos intermediários e por EFD do modo streaming        |
+| `novo/chaves.txt`                                  | Chaves de acesso (`-k`)                                    |
+| `novo/chaves-<tipo>-parte<NN>.txt`                 | Chaves divididas por tipo (`-k -y`)                        |
 
 ## Modo streaming
 
@@ -119,7 +119,7 @@ Neste modo não são gerados Excel nem CSV, e `-k` não pode ser combinado com `
 
 O número de arquivos analisados simultaneamente é limitado a partir de uma estimativa: tamanho do arquivo × `--mem-factor`, dentro de 90% da RAM disponível. Se o maior arquivo exceder esse limite, o programa avisa e processa um arquivo por vez. Trata-se de uma estimativa, não de um teto garantido.
 
-Para calibrar o fator, divida o *Maximum resident set size* pelo tamanho do arquivo:
+Para calibrar o fator, divida o _Maximum resident set size_ pelo tamanho do arquivo:
 
 ```console
 /usr/bin/time -v efd-contribuicoes -r 1
@@ -166,14 +166,14 @@ exec zsh
 
 Os scripts de manutenção e geração ficam centralizados em [`scripts/`](scripts/):
 
-| Script | Finalidade |
-|---|---|
-| `./scripts/atualizar_cfop.py` | Gera `src/fiscal/cfop.rs` a partir da planilha oficial da NF-e (IT 2023.002, coluna `TÍTULO`, `scripts/Tabela_CFOP.xlsx`), em tabela estática ordenada para busca binária `O(log N)` |
-| `./scripts/atualizar_ncm.py` | Baixa a NCM oficial do Portal Único Siscomex/RFB (ou lê `--json`) e gera `src/fiscal/ncm.rs` com `struct Ncm`, formatação `NNNN.NN.NN` e busca binária `O(log N)` sem alocação |
-| `./scripts/update_completions.sh` | Gera e instala scripts de autocompletar para Zsh, Bash, Fish, Elvish e PowerShell |
-| `./scripts/benchmark.py` | Executa benchmarks comparativos de desempenho e memória |
-| `./scripts/auditar.py` | Utilitário auxiliar de auditoria dos relatórios gerados |
-| `./scripts/git-cleanup.sh` | Limpeza e manutenção local do repositório Git |
+| Script                            | Finalidade                                                                                                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `./scripts/atualizar_cfop.py`     | Gera `src/fiscal/cfop.rs` a partir da planilha oficial da NF-e (IT 2023.002, coluna `TÍTULO`, `scripts/Tabela_CFOP.xlsx`), em tabela estática ordenada para busca binária `O(log N)` |
+| `./scripts/atualizar_ncm.py`      | Baixa a NCM oficial do Portal Único Siscomex/RFB (ou lê `--json`) e gera `src/fiscal/ncm.rs` com `struct Ncm`, formatação `NNNN.NN.NN` e busca binária `O(log N)` sem alocação       |
+| `./scripts/update_completions.sh` | Gera e instala scripts de autocompletar para Zsh, Bash, Fish, Elvish e PowerShell                                                                                                    |
+| `./scripts/benchmark.py`          | Executa benchmarks comparativos de desempenho e memória                                                                                                                              |
+| `./scripts/auditar.py`            | Utilitário auxiliar de auditoria dos relatórios gerados                                                                                                                              |
+| `./scripts/git-cleanup.sh`        | Limpeza e manutenção local do repositório Git                                                                                                                                        |
 
 Exemplo de atualização das tabelas fiscais oficiais:
 
@@ -265,7 +265,7 @@ O pacote e o executável chamam-se `efd-contribuicoes`. No código Rust, a bibli
 
 ## Privacidade
 
-Arquivos SPED contêm dados fiscais e cadastrais. Não os publique em *issues* ou no repositório, e revise os relatórios gerados antes de compartilhá-los.
+Arquivos SPED contêm dados fiscais e cadastrais. Não os publique em _issues_ ou no repositório, e revise os relatórios gerados antes de compartilhá-los.
 
 ## Licença
 

@@ -71,13 +71,21 @@ struct NatShard {
     descontos: Vec<(Chaves, Valores)>,
 }
 
+/// Coleta o acumulador em ordem determinística de chave: o `.agg` precisa ser
+/// byte a byte estável entre execuções, para auditoria por b3sum.
+fn ordenar_por_chave<K: Ord, V>(mapa: HashMap<K, V>) -> Vec<(K, V)> {
+    let mut itens: Vec<(K, V)> = mapa.into_iter().collect();
+    itens.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    itens
+}
+
 impl From<AcumuladoNatureza> for NatShard {
     fn from(a: AcumuladoNatureza) -> Self {
         Self {
-            base: a.base.into_iter().collect(),
-            rateio: a.rateio.into_iter().collect(),
-            ajustes: a.ajustes.into_iter().collect(),
-            descontos: a.descontos.into_iter().collect(),
+            base: ordenar_por_chave(a.base),
+            rateio: ordenar_por_chave(a.rateio),
+            ajustes: ordenar_por_chave(a.ajustes),
+            descontos: ordenar_por_chave(a.descontos),
         }
     }
 }
@@ -250,7 +258,7 @@ fn processar_arquivo(
     let corpo = CorpoShard {
         arquivo: arquivo.display().to_string(),
         mensagens: info.messages,
-        cst: cst.into_iter().collect(),
+        cst: ordenar_por_chave(cst),
         nat: NatShard::from(nat),
     };
 
@@ -273,6 +281,7 @@ fn mapear(
         files,
         &pool,
         planejamento.arquivos_simultaneos,
+        config.mem_factor,
         |index, arquivo| processar_arquivo(config, spill_dir, &multi, arquivo, index, total),
     )?;
     log::debug!(

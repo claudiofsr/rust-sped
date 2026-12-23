@@ -292,3 +292,59 @@ fn xlsx_mensal_e_gerado_no_spill_e_limpo_por_limpar_spill() -> EFDResult<()> {
     let _ = fs::remove_dir_all(&base);
     Ok(())
 }
+
+#[test]
+fn ordenar_por_chave_e_deterministico() {
+    let mapa: HashMap<Keys, Values> = (1990..2030)
+        .map(|ano| {
+            (
+                Keys {
+                    cnpj_base: "00.000.000".into(),
+                    ano: Some(ano),
+                    ..Default::default()
+                },
+                Values::default(),
+            )
+        })
+        .collect();
+    let a = ordenar_por_chave(mapa.clone());
+    let b = ordenar_por_chave(mapa);
+    assert_eq!(a.len(), 40);
+    assert_eq!(a, b);
+    assert!(a.windows(2).all(|w| w[0].0 < w[1].0));
+}
+
+/// Regressão: os `.agg` eram serializados na ordem de iteração do HashMap
+/// (semente aleatória por instanciação), impedindo a auditoria por b3sum.
+#[test]
+fn agg_e_byte_a_byte_identico_entre_duas_execucoes() -> EFDResult<()> {
+    let base = std::env::temp_dir().join(format!("efd_agg_estavel_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let arquivo = PathBuf::from("examples/efd_data_random");
+    let mut bytes = Vec::new();
+    for pasta in ["a", "b"] {
+        let config = AppConfig {
+            all_files: vec![arquivo.clone()],
+            output_dir: base.join(pasta),
+            no_excel: true,
+            stream: true,
+            jobs: Some(1),
+            ..Default::default()
+        };
+        let mut log: Vec<u8> = Vec::new();
+        crate::executar_programa(&config, &mut log)?;
+        let agg = caminhos_do_shard(&config.spill_dir(), &arquivo).agg;
+        let corpo = ler_corpo(&agg)?;
+        assert!(
+            corpo.cst.windows(2).all(|w| w[0].0 <= w[1].0),
+            "cst deve ser serializado em ordem de chave"
+        );
+        bytes.push(fs::read(&agg)?);
+    }
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(
+        bytes[0], bytes[1],
+        "o .agg deve ser estável entre execuções"
+    );
+    Ok(())
+}

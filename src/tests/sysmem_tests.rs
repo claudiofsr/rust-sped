@@ -1,5 +1,5 @@
 use super::*;
-use std::io::Write;
+use std::{io::Write, sync::Arc};
 
 fn arquivo_ficticio(tamanho: usize) -> tempfile::NamedTempFile {
     let mut tmp = tempfile::NamedTempFile::new().unwrap();
@@ -120,7 +120,7 @@ fn processar_arquivos_em_paralelo_limita_concorrencia_e_preserva_ordem() -> EFDR
     let ativos = AtomicUsize::new(0);
     let pico_ativos = AtomicUsize::new(0);
 
-    let resultados = processar_arquivos_em_paralelo(&files, &pool, 2, |idx, _path| {
+    let resultados = processar_arquivos_em_paralelo(&files, &pool, 2, 6.0, |idx, _path| {
         let agora = ativos.fetch_add(1, Ordering::SeqCst) + 1;
         pico_ativos.fetch_max(agora, Ordering::SeqCst);
         thread::sleep(std::time::Duration::from_millis(10));
@@ -139,7 +139,7 @@ fn processar_arquivos_em_paralelo_propaga_erro() -> EFDResult<()> {
     let files: Vec<PathBuf> = tmps.iter().map(|t| t.path().to_path_buf()).collect();
     let pool = criar_pool_rayon(4, "teste_erro")?;
 
-    let res = processar_arquivos_em_paralelo(&files, &pool, 2, |idx, _| {
+    let res = processar_arquivos_em_paralelo(&files, &pool, 2, 6.0, |idx, _| {
         if idx == 2 {
             Err(EFDError::Other("falha simulada".into()))
         } else {
@@ -149,4 +149,57 @@ fn processar_arquivos_em_paralelo_propaga_erro() -> EFDResult<()> {
 
     assert!(res.is_err());
     Ok(())
+}
+
+#[test]
+fn orcamento_utilizavel_compartilha_o_teto_de_90_por_cento() {
+    let config = AppConfig {
+        max_ram_bytes: 1_000,
+        ..Default::default()
+    };
+    assert_eq!(limitar_90(1_000), 900);
+    assert_eq!(orcamento_utilizavel(&config), limitar_90(1_000));
+}
+
+/// Executa `f` em outra thread e falha se ela não concluir em 5 segundos.
+fn com_tempo_limite(f: impl FnOnce() + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("a admissão por RAM não pode bloquear indefinidamente");
+}
+
+/// Regressão: o planejamento estático (tamanho × mem_factor) subestimava o pico
+/// real e `-sr 1 8` estourava a RAM. A admissão deve reavaliar a RAM disponível
+/// atual até que o pico estimado do próximo arquivo caiba.
+#[test]
+fn admissao_reavalia_a_ram_ate_o_pico_caber() {
+    let consultas = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&consultas);
+    com_tempo_limite(move || {
+        aguardar_ram(1_000, &AtomicUsize::new(1), || {
+            if c.fetch_add(1, Ordering::SeqCst) < 2 {
+                0
+            } else {
+                2_000
+            }
+        });
+    });
+    assert!(
+        consultas.load(Ordering::SeqCst) >= 3,
+        "a RAM disponível deve ser reavaliada até a liberação"
+    );
+}
+
+#[test]
+fn admissao_imediata_quando_o_pico_cabe_na_ram_atual() {
+    com_tempo_limite(|| aguardar_ram(900, &AtomicUsize::new(3), || 900));
+}
+
+#[test]
+fn admissao_com_zero_arquivos_em_voo_garante_progresso() {
+    com_tempo_limite(|| aguardar_ram(u64::MAX, &AtomicUsize::new(0), || 0));
 }

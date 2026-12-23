@@ -1,4 +1,3 @@
-// fix.py: sysmem v2
 //! RAM do sistema e planejamento ótimo de paralelismo (máx. 90% da RAM disponível).
 //!
 //! Toda a dependência de `sysinfo` e a decisão unificada de quantos arquivos EFD
@@ -12,6 +11,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
+    time::Duration,
 };
 
 use sysinfo::System;
@@ -60,7 +60,6 @@ pub(crate) fn formatar_bytes(bytes: u64) -> String {
 pub fn ram_do_sistema() -> Option<RamDoSistema> {
     let mut sistema = System::new().ok()?;
     sistema.refresh_memory();
-
     let mut total = sistema.total_memory();
     let mut disponivel = sistema.available_memory();
 
@@ -101,7 +100,26 @@ pub fn orcamento_de_ram() -> u64 {
 
 /// Limite máximo utilizável de RAM em bytes: 90% da RAM disponível.
 pub fn orcamento_utilizavel(config: &AppConfig) -> u64 {
-    (config.max_ram_bytes as f64 * FRACAO_MAX_RAM_DISPONIVEL).floor() as u64
+    limitar_90(config.max_ram_bytes)
+}
+
+/// Teto de 90% aplicado a um orçamento de RAM em bytes.
+fn limitar_90(bytes: u64) -> u64 {
+    (bytes as f64 * FRACAO_MAX_RAM_DISPONIVEL).floor() as u64
+}
+
+/// Orçamento de RAM disponível neste instante (90%), reavaliado a cada chamada.
+fn orcamento_atual() -> u64 {
+    limitar_90(orcamento_bruto(ram_do_sistema()))
+}
+
+/// Admissão por RAM real: aguarda até que o pico estimado do próximo arquivo
+/// caiba no orçamento atual, que já reflete o consumo dos arquivos em voo.
+/// Com nenhum arquivo em voo, admite de imediato (um por vez) para garantir progresso.
+fn aguardar_ram(pico: u64, em_voo: &AtomicUsize, orcamento: impl Fn() -> u64) {
+    while em_voo.load(Ordering::Acquire) > 0 && pico > orcamento() {
+        thread::sleep(Duration::from_millis(200));
+    }
 }
 
 pub(crate) fn tamanho_do_arquivo(path: &Path) -> u64 {
@@ -149,7 +167,6 @@ pub fn planejar_paralelismo(config: &AppConfig, files: &[PathBuf]) -> Planejamen
     let limite_arquivos = files.len().min(threads_pool);
     let mut soma_acumulada: u128 = 0;
     let mut por_ram = 0usize;
-
     for &pico in picos_desc.iter().take(limite_arquivos) {
         soma_acumulada += u128::from(pico);
         if soma_acumulada <= u128::from(orcamento) {
@@ -190,10 +207,15 @@ pub fn criar_pool_rayon(threads: usize, contexto: &str) -> EFDResult<rayon::Thre
 /// Processa `files` em paralelo limitando os arquivos simultâneos a `arquivos_simultaneos`,
 /// agendando os maiores primeiro (LPT) para maximizar eficiência sem bloquear o pool Rayon,
 /// e devolvendo os resultados na ordem original dos índices.
+///
+/// Cada arquivo só é admitido quando seu pico estimado (tamanho × `mem_factor`) cabe
+/// em 90% da RAM disponível atual, reavaliada em tempo de execução: subestimações do
+/// planejamento estático não estouram a memória.
 pub fn processar_arquivos_em_paralelo<T, F>(
     files: &[PathBuf],
     pool: &rayon::ThreadPool,
     arquivos_simultaneos: usize,
+    mem_factor: f64,
     operacao: F,
 ) -> EFDResult<Vec<T>>
 where
@@ -223,6 +245,7 @@ where
 
     let slots: Mutex<Vec<Option<T>>> = Mutex::new((0..files.len()).map(|_| None).collect());
     let proximo = AtomicUsize::new(0);
+    let em_voo = AtomicUsize::new(0);
     let abortar = AtomicBool::new(false);
     let primeiro_erro: Mutex<Option<EFDError>> = Mutex::new(None);
 
@@ -234,7 +257,16 @@ where
                     let Some(&idx) = ordem.get(pos) else {
                         break;
                     };
-                    match pool.install(|| operacao(idx, &files[idx])) {
+                    // Admissão por RAM real (o planejamento estático pode subestimar o pico).
+                    aguardar_ram(
+                        pico_estimado_arquivo(&files[idx], mem_factor),
+                        &em_voo,
+                        orcamento_atual,
+                    );
+                    em_voo.fetch_add(1, Ordering::AcqRel);
+                    let resultado = pool.install(|| operacao(idx, &files[idx]));
+                    em_voo.fetch_sub(1, Ordering::AcqRel);
+                    match resultado {
                         Ok(valor) => {
                             slots
                                 .lock()

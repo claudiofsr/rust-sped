@@ -944,35 +944,40 @@ fn ordenar(hmap: HashMap<Chaves, Valores>) -> Vec<(Chaves, Valores)> {
     // transform hashmap to vec
     let mut vec_from_hash: Vec<(Chaves, Valores)> = hmap.into_iter().collect();
 
+    // Tuplas implementam Ord até 12 elementos: o CFOP entra como segundo nível,
+    // preservando a ordem lexicográfica do desempate.
     vec_from_hash.sort_unstable_by_key(|(chaves, _valores)| {
         (
-            //chaves.path.clone(),
-            chaves.cnpj_base.clone(),
-            chaves.ano,
-            chaves.trimestre,
-            // CRITÉRIO DE OURO:
-            // 1. mes.is_none() -> false (0) para meses reais, true (1) para o total.
-            // Isso garante que o None (total) fique no final do trimestre.
-            chaves.mes.is_none(),
-            chaves.mes, // Ordenação secundária entre os meses (Jan, Fev...)
-            // LÓGICA DE ORDENAÇÃO CUSTOMIZADA:
-            // 1. O booleano .is_none() retorna 'false' para Some e 'true' para None.
-            // 2. No Sort, 'false' (0) vem antes de 'true' (1).
-            // 3. Isso joga todos os None (totais) para baixo dos itens preenchidos.
-            // Idiomático: Some primeiro, None por último
-            chaves.tipo_de_credito.is_none(),
-            chaves.tipo_de_credito, // Ordenação secundária pelo código (1, 2, 8...)
-            // chaves.tipo_de_credito.map(|tipo| tipo.code()).unwrap_or(u16::MAX), // None vai para o final na ordenação
-            chaves.tipo_de_operacao,
-            // Prioriza a ordem lógica (Saídas -> Total Saídas -> Créditos -> Total Créditos)
-            // chaves.cst.map(|c| c.get_ordem()),
-            chaves.cst,
-            //(chaves.cst.is_none(), 100),
-            //(chaves.cst.is_some(), Reverse(chaves.cst)),
-            //(Reverse(chaves.cst), chaves.natureza_bc <= Some(18)),
-            chaves.natureza_bc,
-            chaves.aliq_pis,
-            chaves.aliq_cofins,
+            (
+                //chaves.path.clone(),
+                chaves.cnpj_base.clone(),
+                chaves.ano,
+                chaves.trimestre,
+                // CRITÉRIO DE OURO:
+                // 1. mes.is_none() -> false (0) para meses reais, true (1) para o total.
+                // Isso garante que o None (total) fique no final do trimestre.
+                chaves.mes.is_none(),
+                chaves.mes, // Ordenação secundária entre os meses (Jan, Fev...)
+                // LÓGICA DE ORDENAÇÃO CUSTOMIZADA:
+                // 1. O booleano .is_none() retorna 'false' para Some e 'true' para None.
+                // 2. No Sort, 'false' (0) vem antes de 'true' (1).
+                // 3. Isso joga todos os None (totais) para baixo dos itens preenchidos.
+                // Idiomático: Some primeiro, None por último
+                chaves.tipo_de_credito.is_none(),
+                chaves.tipo_de_credito, // Ordenação secundária pelo código (1, 2, 8...)
+                // chaves.tipo_de_credito.map(|tipo| tipo.code()).unwrap_or(u16::MAX), // None vai para o final na ordenação
+                chaves.tipo_de_operacao,
+                // Prioriza a ordem lógica (Saídas -> Total Saídas -> Créditos -> Total Créditos)
+                // chaves.cst.map(|c| c.get_ordem()),
+                chaves.cst,
+                //(chaves.cst.is_none(), 100),
+                //(chaves.cst.is_some(), Reverse(chaves.cst)),
+                //(Reverse(chaves.cst), chaves.natureza_bc <= Some(18)),
+                chaves.natureza_bc,
+                chaves.aliq_pis,
+                chaves.aliq_cofins,
+            ),
+            chaves.cfop,
         )
     });
 
