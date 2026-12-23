@@ -1,4 +1,5 @@
 use chrono::NaiveDate;
+use compact_str::CompactString;
 use rayon::prelude::*;
 use rust_decimal::Decimal;
 use std::{
@@ -7,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Bloco0, EFDError, EFDResult, ResultExt, blocos::*};
+use crate::{Bloco0, Cnpj, Cpf, EFDResult, blocos::*};
 
 // ============================================================================
 // 1. Contexto Imutável (Dados Globais e Tabelas)
@@ -60,15 +61,9 @@ pub struct SpedContext {
     pub participantes: BTreeMap<Arc<str>, Registro0150>,
     pub produtos: BTreeMap<Arc<str>, Registro0200>,
 
-    // Cache de Nomes para Lookup Rápido
-    // Usamos BTreeMap para manter ordem e facilitar buscas determinísticas se necessário
-    pub nome_do_cnpj: BTreeMap<Arc<str>, Arc<str>>,
-    pub nome_do_cpf: BTreeMap<Arc<str>, Arc<str>>,
-
-    // --- Cache de Nomes Mais Frequentes (Calculado em new) ---
-    // Chave: String (Base do CNPJ ou CPF) -> Valor: Arc<str> (Nome original compartilhado)
-    pub cache_nomes_cnpj_base: HashMap<String, Arc<str>>,
-    pub cache_nomes_cpf_base: HashMap<String, Arc<str>>,
+    /// Nome consensual do 0150 por documento: CNPJ, CNPJ base ou CPF.
+    /// Os três têm tamanhos distintos (14, 8 e 11), portanto não colidem.
+    pub nomes_por_documento: HashMap<CompactString, Arc<str>>,
 }
 
 impl SpedContext {
@@ -133,14 +128,7 @@ impl SpedContext {
         // Ao chegar aqui, o Vec<Bloco0> original e todas as structs internas
         // que não foram salvas no 'ctx' já foram liberadas da RAM.
 
-        // --- Geração única das tabelas de frequência ---
-        // CNPJ Base: 8 primeiros dígitos
-        ctx.cache_nomes_cnpj_base = Self::consolidar_nomes_mais_frequentes(&ctx.nome_do_cnpj, 8)?;
-
-        // CPF Base: 9 primeiros dígitos (Identificação da Pessoa Física antes do dígito verificador)
-        // ou 11 para CPF completo se preferir não agrupar. Usaremos 11 para exatidão ou 9 para base.
-        // Geralmente CPF não varia de dono como CNPJ de filial, mas corrige erros de digitação.
-        ctx.cache_nomes_cpf_base = Self::consolidar_nomes_mais_frequentes(&ctx.nome_do_cpf, 9)?;
+        ctx.nomes_por_documento = Self::consolidar_nomes_mais_frequentes(&ctx.participantes);
 
         Ok(ctx)
     }
@@ -170,8 +158,6 @@ impl SpedContext {
         // BTreeMaps (Especialmente eficientes com .append())
         self.participantes.append(&mut other.participantes);
         self.produtos.append(&mut other.produtos);
-        self.nome_do_cnpj.append(&mut other.nome_do_cnpj);
-        self.nome_do_cpf.append(&mut other.nome_do_cpf);
     }
 
     // --- Handlers Específicos (Inline logic separation) ---
@@ -219,16 +205,6 @@ impl SpedContext {
         let Some(cod_part) = r.cod_part.as_ref().filter(|s| !s.is_empty()) else {
             return;
         };
-
-        // Popula os caches de lookup rápido para CNPJ/CPF
-        if let Some(nome) = r.nome.as_ref().filter(|s| !s.is_empty()) {
-            if let Some(cnpj) = r.cnpj.as_ref().filter(|s| !s.is_empty()) {
-                self.nome_do_cnpj.insert(cnpj.clone(), nome.clone());
-            }
-            if let Some(cpf) = r.cpf.as_ref().filter(|s| !s.is_empty()) {
-                self.nome_do_cpf.insert(cpf.clone(), nome.clone());
-            }
-        }
 
         // Insere o registro inteiro, mesmo sem NOME: CNPJ/CPF continuam declarados.
         // r.clone() aqui é barato porque clona apenas Arcs e Options.
@@ -312,95 +288,74 @@ impl SpedContext {
             .or_else(|| self.matriz_estabelecimento_nome.clone())
     }
 
-    /// Consolidar nomes mais frequentes (Versão Paralela e Determinística).
+    /// Elege um nome por CNPJ, CNPJ base e CPF: cada 0150 com NOME é um voto e
+    /// vence somente a maioria absoluta. Empate ou dispersão: sem nome.
     ///
-    /// Identifica o nome mais comum para um determinado prefixo (Base do CNPJ ou CPF).
-    /// Utiliza Rayon para processar as transformações de string em paralelo.
+    /// Caixa, espaços e pontuação não distinguem nomes; a grafia devolvida é a
+    /// do primeiro cadastro (ordem de `COD_PART`).
     fn consolidar_nomes_mais_frequentes(
-        source: &BTreeMap<Arc<str>, Arc<str>>,
-        slice_len: usize,
-    ) -> EFDResult<HashMap<String, Arc<str>>> {
-        source
-            .par_iter() // 1. Paralelismo de dados: divide o BTreeMap entre os núcleos do i9
-            // 2. Filtragem inicial (paralela)
-            .filter(|(doc, name)| doc.is_char_boundary(slice_len) && !name.trim().is_empty())
-            // 3. Agregação em dois estágios: Fold (local) e Reduce (global)
-            .fold(
-                HashMap::new, // Estado inicial para cada thread
-                |mut acc: HashMap<String, HashMap<String, (u32, Arc<str>)>>, (doc, name)| {
-                    let base = doc[0..slice_len].to_string();
-                    let nome_norm = name.trim().to_uppercase();
+        participantes: &BTreeMap<Arc<str>, Registro0150>,
+    ) -> HashMap<CompactString, Arc<str>> {
+        // (documento, nome comparável, ordem de cadastro, grafia declarada)
+        let mut votos = Vec::with_capacity(2 * participantes.len());
 
-                    // Acumula contagens em um mapa aninhado local à thread
-                    let entry = acc.entry(base).or_default().entry(nome_norm);
-                    entry
-                        .and_modify(|(count, _)| *count += 1)
-                        .or_insert_with(|| (1, name.clone()));
+        for (ordem, reg) in participantes.values().enumerate() {
+            let Some(nome) = &reg.nome else { continue };
+            let comparavel: CompactString = nome
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_uppercase)
+                .collect();
+            if comparavel.is_empty() {
+                continue;
+            }
 
-                    acc
-                },
-            )
-            // 4. Combina os mapas gerados pelas diferentes threads
-            .reduce(HashMap::new, |mut map_a, map_b| {
-                for (base, b_inner) in map_b {
-                    let a_inner = map_a.entry(base).or_default();
-                    for (nome_norm, (count_b, original_b)) in b_inner {
-                        let entry_a = a_inner.entry(nome_norm);
-                        entry_a
-                            .and_modify(|(count_a, _)| *count_a += count_b)
-                            .or_insert((count_b, original_b));
-                    }
-                }
-                map_a
-            })
-            // 5. Fase final: Seleção do vencedor por "Base" (paralela)
-            .into_par_iter()
-            .map(|(base, counts_map)| -> EFDResult<(String, Arc<str>)> {
-                counts_map
-                    .into_iter()
-                    // 1. Encontra o máximo sem clonar, comparando referências
-                    .max_by(|(name_a, (count_a, _)), (name_b, (count_b, _))| {
-                        count_a.cmp(count_b).then_with(|| name_a.cmp(name_b))
-                    })
-                    // 2. Converte Option para Result e carimba a localização do erro
-                    // O closure |_| recebe () vindo do Option
-                    .map_loc(|_| EFDError::KeyNotFound(format!("Base CNPJ/CPF: {}", base)))
-                    // 3. Mapeia o sucesso: (NomeNorm, (Count, OriginalArc)) -> (Base, OriginalArc)
-                    .map(|(_name_norm, (_count, original_arc))| (base, original_arc))
+            let cnpj = reg.cnpj.as_deref().and_then(Cnpj::new);
+            let cpf = reg.cpf.as_deref().and_then(Cpf::new);
+            let documentos = cnpj
+                .iter()
+                .flat_map(|cnpj| [cnpj.as_str(), cnpj.base()])
+                .chain(cpf.iter().map(Cpf::as_str));
+
+            for documento in documentos {
+                votos.push((
+                    CompactString::from(documento),
+                    comparavel.clone(),
+                    ordem,
+                    nome,
+                ));
+            }
+        }
+
+        // A ordem de cadastro torna a chave única: resultado determinístico.
+        votos.par_sort_unstable_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
+
+        votos
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter_map(|do_documento| {
+                let vencedor = do_documento
+                    .chunk_by(|a, b| a.1 == b.1)
+                    .find(|do_nome| 2 * do_nome.len() > do_documento.len())?;
+                let (documento, _, _, nome) = &vencedor[0];
+                Some((documento.clone(), Arc::clone(nome)))
             })
             .collect()
     }
 
-    /// Tenta obter o nome pelo CNPJ completo, ou cai para o fallback do CNPJ Base mais frequente.
+    /// Nome pelo CNPJ completo; sem consenso nele, pelo consenso do CNPJ base
+    /// (mesma pessoa jurídica).
     pub fn obter_nome_por_cnpj(&self, cnpj: &str) -> Option<Arc<str>> {
-        // 1. Tenta match exato (O(log n) no BTreeMap)
-        if let Some(nome) = self.nome_do_cnpj.get(cnpj) {
-            return Some(nome.clone());
-        }
-
-        // 2. Tenta match pela base (O(1) no HashMap)
-        if let Some(base) = cnpj.get(0..8) {
-            return self.cache_nomes_cnpj_base.get(base).cloned();
-        }
-
-        None
+        let cnpj = Cnpj::new(cnpj)?;
+        self.nomes_por_documento
+            .get(cnpj.as_str())
+            .or_else(|| self.nomes_por_documento.get(cnpj.base()))
+            .cloned()
     }
 
-    /// Tenta obter o nome pelo CPF completo.
+    /// Nome pelo CPF, somente por correspondência exata.
     pub fn obter_nome_por_cpf(&self, cpf: &str) -> Option<Arc<str>> {
-        // 1. Tenta match exato
-        if let Some(nome) = self.nome_do_cpf.get(cpf) {
-            return Some(nome.clone());
-        }
-
-        // 2. Tenta match pela base (se configurou slice_len=11, isso é redundante, mas seguro)
-        // Se configurou slice_len=9, isso ajuda a achar o nome mesmo com digito verificador errado.
-        let len_base = 9; // Deve bater com o configurado em `new`
-        if let Some(base) = cpf.get(0..len_base) {
-            return self.cache_nomes_cpf_base.get(base).cloned();
-        }
-
-        None
+        let cpf = Cpf::new(cpf)?;
+        self.nomes_por_documento.get(cpf.as_str()).cloned()
     }
 }
 

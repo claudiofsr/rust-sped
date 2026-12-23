@@ -119,3 +119,70 @@ fn sped_context_resolve_estabelecimentos_contas_e_fallback_por_cnpj_base() -> EF
     );
     Ok(())
 }
+
+/// Contexto fictício com um 0150 para cada par (CNPJ, nome).
+fn contexto_com(cadastros: &[(&str, &str)]) -> EFDResult<SpedContext> {
+    let bloco_0 = cadastros
+        .iter()
+        .enumerate()
+        .map(|(i, (cnpj, nome))| reg_0150_ficticio(i + 1, &format!("P{i:03}"), cnpj, nome))
+        .collect();
+    SpedContext::new(bloco_0, Path::new("ficticio.txt"))
+}
+
+#[test]
+fn cadastros_repetidos_do_mesmo_cnpj_contam_todos() -> EFDResult<()> {
+    let cnpj = "11222333000181";
+    let ctx = contexto_com(&[
+        (cnpj, "ALFA LTDA"),
+        (cnpj, "ALFA LTDA"),
+        (cnpj, "BETA LTDA"),
+    ])?;
+    assert_eq!(ctx.obter_nome_por_cnpj(cnpj).as_deref(), Some("ALFA LTDA"));
+    Ok(())
+}
+
+#[test]
+fn empate_de_nomes_fica_sem_nome() -> EFDResult<()> {
+    let ctx = contexto_com(&[
+        ("11222333000181", "ALFA LTDA"),
+        ("11222333000262", "BETA LTDA"),
+    ])?;
+    assert_eq!(ctx.obter_nome_por_cnpj("11222333000343"), None);
+    assert_eq!(
+        ctx.obter_nome_por_cnpj("11222333000262").as_deref(),
+        Some("BETA LTDA")
+    );
+    Ok(())
+}
+
+#[test]
+fn pontuacao_e_espacos_nao_dividem_os_votos() -> EFDResult<()> {
+    let ctx = contexto_com(&[
+        ("11222333000181", "ALFA S.A."),
+        ("11222333000262", "Alfa  S/A"),
+        ("11222333000343", "ZETA LTDA"),
+    ])?;
+    assert_eq!(
+        ctx.obter_nome_por_cnpj("11222333000424").as_deref(),
+        Some("ALFA S.A.")
+    );
+    Ok(())
+}
+
+#[test]
+fn cpf_diferente_no_digito_nao_herda_o_nome() -> EFDResult<()> {
+    let Bloco0::R0150(mut r) = reg_0150_ficticio(1, "P001", "", "PESSOA FICTICIA") else {
+        unreachable!()
+    };
+    r.cnpj = None;
+    r.cpf = Some(Arc::from("12345678901"));
+    let ctx = SpedContext::new(vec![Bloco0::R0150(r)], Path::new("ficticio.txt"))?;
+
+    assert_eq!(
+        ctx.obter_nome_por_cpf("12345678901").as_deref(),
+        Some("PESSOA FICTICIA")
+    );
+    assert_eq!(ctx.obter_nome_por_cpf("12345678999"), None);
+    Ok(())
+}
