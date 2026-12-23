@@ -60,7 +60,7 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 | `-t`, `--excluir-cst-49`        | No rateio da receita bruta, considera CST 1 a 9 em vez de 1 a 49                                                        |
 | `-m`, `--memory-mode MODO`      | Modo de memória do Excel: `low-memory` (padrão), `constant-memory` ou `in-memory`                                       |
 | `-j`, `--jobs N`                | Limita o número de workers paralelos                                                                                    |
-| `--mem-factor F`                | Estimativa de pico de RAM por tamanho de arquivo (padrão: 9)                                                            |
+| `--mem-factor F`                | Estimativa de pico de RAM por tamanho de arquivo (padrão: 10)                                                           |
 | `-s`, `--stream`                | Ativa o modo streaming                                                                                                  |
 | `--xlsx-mensal`                 | Gera um Excel completo por arquivo (requer `-s`)                                                                        |
 | `--concat-csv`                  | Gera um CSV final único (requer `-s` e `-p`)                                                                            |
