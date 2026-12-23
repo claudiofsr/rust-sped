@@ -289,7 +289,7 @@ impl SpedContext {
     }
 
     /// Elege um nome por CNPJ, CNPJ base e CPF: cada 0150 com NOME é um voto e
-    /// vence somente a maioria absoluta. Empate ou dispersão: sem nome.
+    /// vence com maioria simples. Empate ou dispersão: sem nome.
     ///
     /// Caixa, espaços e pontuação não distinguem nomes; a grafia devolvida é a
     /// do primeiro cadastro (ordem de `COD_PART`).
@@ -333,9 +333,10 @@ impl SpedContext {
         votos
             .chunk_by(|a, b| a.0 == b.0)
             .filter_map(|do_documento| {
-                let vencedor = do_documento
-                    .chunk_by(|a, b| a.1 == b.1)
-                    .find(|do_nome| 2 * do_nome.len() > do_documento.len())?;
+                let grupos = || do_documento.chunk_by(|a, b| a.1 == b.1);
+                let vencedor = grupos()
+                    .max_by_key(|do_nome| do_nome.len())
+                    .filter(|lider| grupos().filter(|g| g.len() == lider.len()).count() == 1)?;
                 let (documento, _, _, nome) = &vencedor[0];
                 Some((documento.clone(), Arc::clone(nome)))
             })
