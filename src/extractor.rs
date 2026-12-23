@@ -323,7 +323,7 @@ impl_filho!(RegistroC195, {
     get_aliq_cofins: aliq_cofins, get_valor_cofins: vl_cofins,
 });
 
-impl_dopai!(RegistroC380, { get_dt_emissao: dt_doc_ini });
+impl_dopai!(RegistroC380, { get_dt_emissao: dt_doc_ini, get_cod_mod: cod_mod });
 impl_filho!(RegistroC381, {
     get_valor_item: vl_item, get_cst_pis: cst_pis, get_valor_bc_pis: vl_bc_pis,
     get_aliq_pis: aliq_pis, get_valor_pis: vl_pis, get_cod_item: cod_item, get_cod_cta: cod_cta
@@ -334,7 +334,10 @@ impl_filho!(RegistroC385, {
     get_cod_item: cod_item, get_cod_cta: cod_cta
 });
 
-impl_dopai!(RegistroC395, { get_dt_emissao: dt_doc, get_cod_part: cod_part });
+impl_dopai!(RegistroC395, {
+    get_dt_emissao: dt_doc, get_cod_part: cod_part,
+    get_cod_mod: cod_mod, get_num_doc: num_doc
+});
 impl_filho!(RegistroC396, {
     get_cod_item: cod_item, get_valor_item: vl_item, get_nat_bc_cred: nat_bc_cred,
     get_cst_pis: cst_pis, get_valor_bc_pis: vl_bc_pis, get_aliq_pis: aliq_pis, get_valor_pis: vl_pis,
@@ -355,7 +358,7 @@ impl_filho!(RegistroC485, {
     get_cod_item: cod_item, get_cod_cta: cod_cta
 });
 
-impl_dopai!(RegistroC490, { get_dt_emissao: dt_doc_ini });
+impl_dopai!(RegistroC490, { get_dt_emissao: dt_doc_ini, get_cod_mod: cod_mod });
 impl_filho!(RegistroC491, {
     get_cod_item: cod_item, get_cfop: cfop, get_valor_item: vl_item, get_cst_pis: cst_pis,
     get_valor_bc_pis: vl_bc_pis, get_aliq_pis: aliq_pis, get_valor_pis: vl_pis, get_cod_cta: cod_cta
@@ -383,7 +386,7 @@ impl_filho!(RegistroC505, {
     get_cod_cta: cod_cta
 });
 
-impl_dopai!(RegistroC600, { get_dt_emissao: dt_doc, get_cod_mod: cod_mod, get_cod_part: cod_mun });
+impl_dopai!(RegistroC600, { get_dt_emissao: dt_doc, get_cod_mod: cod_mod });
 impl_filho!(RegistroC601, {
     get_valor_item: vl_item, get_cst_pis: cst_pis, get_valor_bc_pis: vl_bc_pis,
     get_aliq_pis: aliq_pis, get_valor_pis: vl_pis, get_cod_cta: cod_cta
@@ -393,7 +396,7 @@ impl_filho!(RegistroC605, {
     get_valor_cofins: vl_cofins, get_valor_bc_cofins: vl_bc_cofins, get_cod_cta: cod_cta
 });
 
-impl_dopai!(RegistroC860, { get_dt_emissao: dt_doc });
+impl_dopai!(RegistroC860, { get_dt_emissao: dt_doc, get_cod_mod: cod_mod });
 impl_filho!(RegistroC870, {
     get_valor_item: vl_item, get_cst_pis: cst_pis, get_cst_cofins: cst_cofins, get_cfop: cfop,
     get_valor_bc_pis: vl_bc_pis, get_aliq_pis: aliq_pis, get_valor_pis: vl_pis,
@@ -455,8 +458,8 @@ impl_filho!(RegistroD350, {
 });
 
 impl_dopai!(RegistroD500, {
-    get_dt_emissao: dt_a_p, get_dt_entrada: dt_a_p, get_cod_part: cod_part,
-    get_cod_mod: cod_mod, get_cod_inf: cod_inf,
+    get_dt_emissao: dt_doc, get_dt_entrada: dt_a_p, get_cod_part: cod_part,
+    get_cod_mod: cod_mod, get_cod_inf: cod_inf, get_num_doc: num_doc,
 });
 impl_filho!(RegistroD501, {
     get_nat_bc_cred: nat_bc_cred, get_valor_item: vl_item, get_cst_pis: cst_pis,
@@ -535,11 +538,15 @@ impl_filho!(RegistroF205, {
     get_valor_item: vl_cus_inc_per_esc,
     get_cst_pis: cst_pis, get_cst_cofins: cst_cofins,
     get_aliq_pis: aliq_pis, get_aliq_cofins: aliq_cofins,
+    // VL_BC_CUS_INC é acumulado: só os créditos do período são levados.
+    get_valor_pis: vl_cred_pis_desc, get_valor_cofins: vl_cred_cofins_desc,
 });
 impl_filho!(RegistroF210, {
     get_valor_item: vl_cus_orc,
     get_cst_pis: cst_pis, get_cst_cofins: cst_cofins,
     get_aliq_pis: aliq_pis, get_aliq_cofins: aliq_cofins,
+    get_valor_bc_pis: vl_bc_cred, get_valor_bc_cofins: vl_bc_cred,
+    get_valor_pis: vl_cred_pis_util, get_valor_cofins: vl_cred_cofins_util,
 });
 
 impl_filho!(RegistroF500, {
@@ -1183,9 +1190,18 @@ impl<'a> DocsBuilder<'a> {
             if let Some(cpf) = &reg_0150.cpf {
                 self.doc.participante_cpf = Some(cpf.clone());
             }
-            if let Some(nome) = &reg_0150.nome {
-                self.doc.participante_nome = Some(nome.clone());
-            }
+            // Só o nome pode ser completado por CNPJ/CPF.
+            self.doc.participante_nome = reg_0150
+                .nome
+                .clone()
+                .or_else(|| {
+                    let cnpj = reg_0150.cnpj.as_deref()?;
+                    self.ctx.obter_nome_por_cnpj(cnpj)
+                })
+                .or_else(|| {
+                    let cpf = reg_0150.cpf.as_deref()?;
+                    self.ctx.obter_nome_por_cpf(cpf)
+                });
             return;
         }
 
@@ -1564,7 +1580,6 @@ pub fn process_block_lines(
                             | BlocoC::RC380(_)
                             | BlocoC::RC395(_)
                             | BlocoC::RC400(_)
-                            | BlocoC::RC405(_)
                             | BlocoC::RC490(_)
                             | BlocoC::RC500(_)
                             | BlocoC::RC600(_)
@@ -1935,22 +1950,31 @@ impl<'a> BlocoCExtractor<'a> {
                 // --- Cupons Fiscais ECF (C400-C485) ---
                 BlocoC::RC400(pai) => {
                     self.c400 = Some(pai);
+                    self.c405 = None;
                     self.correlacao.clear();
                 }
                 BlocoC::RC405(pai) => {
                     self.c405 = Some(pai);
                     self.correlacao.clear();
+                    // O modelo do documento é declarado no C400.
+                    self.header = ParentHeader {
+                        cod_mod: self.c400.and_then(|r| r.cod_mod.as_deref()).map(Arc::from),
+                        ..ParentHeader::new(pai)
+                    };
                 }
                 BlocoC::RC481(r) => store_pis!(self.correlacao, r),
                 BlocoC::RC485(r) => {
-                    process_correlations!(
-                        docs,
-                        ctx,
-                        self.current_cnpj,
-                        &mut self.correlacao,
-                        r,
-                        self.c405
-                    );
+                    if self.c405.is_some() {
+                        let doc = DocsBuilder::from_child_and_header(
+                            ctx,
+                            r,
+                            self.header.clone(),
+                            self.current_cnpj.clone(),
+                        )
+                        .resolve_pis_correlation(&mut self.correlacao, r)
+                        .build();
+                        docs.push(doc);
+                    }
                 }
 
                 // --- Resumo Diário (C490-C495) ---
@@ -2845,3 +2869,7 @@ mod mappers {
 #[cfg(test)]
 #[path = "tests/extractor_tests.rs"]
 mod extractor_tests;
+
+#[cfg(test)]
+#[path = "tests/regressao_leitura_tests.rs"]
+mod regressao_leitura_tests;

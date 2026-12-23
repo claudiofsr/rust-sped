@@ -19,7 +19,7 @@ pub struct RegistroC405 {
     pub cro: Option<CompactString>,         // 3
     pub crz: Option<CompactString>,         // 4
     pub num_coo_fin: Option<CompactString>, // 5
-    pub gt_fin: Option<Decimal>,            // 6 (Assumindo que GT_FIN é um valor decimal)
+    pub gt_fin: Option<Decimal>,            // 6
     pub vl_brt: Option<Decimal>,            // 7
 }
 

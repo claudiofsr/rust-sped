@@ -216,22 +216,23 @@ impl SpedContext {
 
     /// Registro 0150: Tabela de Cadastro do Participante
     fn handle_0150(&mut self, r: &Registro0150) {
-        if let (Some(cod_part), Some(nome)) = (&r.cod_part, &r.nome)
-            && !cod_part.is_empty()
-            && !nome.is_empty()
-        {
-            // Popula os caches de lookup rápido para CNPJ/CPF
+        let Some(cod_part) = r.cod_part.as_ref().filter(|s| !s.is_empty()) else {
+            return;
+        };
+
+        // Popula os caches de lookup rápido para CNPJ/CPF
+        if let Some(nome) = r.nome.as_ref().filter(|s| !s.is_empty()) {
             if let Some(cnpj) = r.cnpj.as_ref().filter(|s| !s.is_empty()) {
                 self.nome_do_cnpj.insert(cnpj.clone(), nome.clone());
             }
             if let Some(cpf) = r.cpf.as_ref().filter(|s| !s.is_empty()) {
                 self.nome_do_cpf.insert(cpf.clone(), nome.clone());
             }
-
-            // Insere o registro inteiro para consultas detalhadas futuras.
-            // r.clone() aqui é barato porque clona apenas Arcs e Options.
-            self.participantes.insert(cod_part.clone(), r.clone());
         }
+
+        // Insere o registro inteiro, mesmo sem NOME: CNPJ/CPF continuam declarados.
+        // r.clone() aqui é barato porque clona apenas Arcs e Options.
+        self.participantes.insert(cod_part.clone(), r.clone());
     }
 
     /// Registro 0200: Tabela de Identificação do Item (Produtos e Serviços)
