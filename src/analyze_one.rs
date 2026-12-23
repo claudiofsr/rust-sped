@@ -8,7 +8,6 @@ use chrono::Datelike;
 use claudiofsr_lib::{digit_count, get_style, open_file};
 use encoding_rs::WINDOWS_1252;
 use indicatif::{MultiProgress, ProgressBar};
-use memchr::{memchr, memchr_iter, memmem, memrchr};
 use rayon::prelude::*;
 use std::{
     borrow::Cow,
@@ -129,20 +128,26 @@ struct ChunkReader<'a> {
 
 /// Localiza o fim do registro `|9999|` e conta as linhas até ele (ou até o fim do bloco).
 fn analisar_chunk_ate_9999(chunk: &[u8]) -> (Option<usize>, usize) {
-    let corte = memmem::find_iter(chunk, b"|9999|").find_map(|pos| {
-        let inicio = memrchr(NEWLINE_BYTE, &chunk[..pos]).map_or(0, |i| i + 1);
-        // Só é o registro 9999 se abrir a linha.
-        chunk[inicio..pos]
-            .trim_ascii()
-            .is_empty()
-            .then(|| memchr(NEWLINE_BYTE, &chunk[pos..]).map_or(chunk.len(), |i| pos + i + 1))
-    });
+    let mut pos = 0usize;
+    let mut linhas = 0usize;
 
-    let validos = &chunk[..corte.unwrap_or(chunk.len())];
-    let sem_quebra_final = validos.last().is_some_and(|&b| b != NEWLINE_BYTE);
-    let linhas = memchr_iter(NEWLINE_BYTE, validos).count() + usize::from(sem_quebra_final);
+    while pos < chunk.len() {
+        let resto = &chunk[pos..];
+        let len = resto
+            .iter()
+            .position(|&b| b == NEWLINE_BYTE)
+            .map_or(resto.len(), |i| i + 1);
+        linhas += 1;
 
-    (corte, linhas)
+        // Barato: o 2º byte de "|9999|" é '9'. Só então faz o teste completo.
+        let linha = &resto[..len];
+        if linha.len() >= 6 && linha.trim_ascii_start().starts_with(b"|9999|") {
+            return (Some(pos + len), linhas);
+        }
+        pos += len;
+    }
+
+    (None, linhas)
 }
 
 impl Iterator for ChunkReader<'_> {

@@ -638,7 +638,6 @@ dependencies = [
  "indicatif",
  "itertools 0.16.0",
  "log",
- "memchr",
  "plotters",
  "rand 0.10.5",
  "rayon",
