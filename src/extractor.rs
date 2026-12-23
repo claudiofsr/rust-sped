@@ -7,10 +7,10 @@ use std::{cmp::Reverse, collections::HashMap, fmt::Write, sync::Arc};
 
 use crate::{
     ALIQ_BASICA_COF, ALIQ_BASICA_PIS, Bloco1, BlocoA, BlocoC, BlocoD, BlocoF, BlocoI, BlocoM,
-    CSTOption, CodigoDoCredito, CodigoSituacaoTributaria, DECIMAL_ALIQ, DECIMAL_VALOR, DecimalExt,
-    DocsFiscais, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, SpedContext, SpedFile,
-    SpedRecordTrait, StringParser, TipoDeCredito, TipoDeOperacao, blocos::*, capture_cnpj,
-    cred_presumido, impl_dopai, impl_filho, is_importacao, obter_natureza_da_bc,
+    CSTOption, Cnpj, CodigoDoCredito, CodigoSituacaoTributaria, Cpf, DECIMAL_ALIQ, DECIMAL_VALOR,
+    DecimalExt, DocsFiscais, IndicadorDeOrigem, MesesDoAno, NaturezaBaseCalculo, SpedContext,
+    SpedFile, SpedRecordTrait, StringParser, TipoDeCredito, TipoDeOperacao, blocos::*,
+    capture_cnpj, cred_presumido, impl_dopai, impl_filho, is_importacao, obter_natureza_da_bc,
     obter_pis_da_tabela_estatica, process_child_and_parent, process_correlations,
     process_only_child, store_pis,
 };
@@ -529,7 +529,7 @@ impl_filho!(RegistroF150, {
 impl_filho!(RegistroF200, {
     get_part_override: cpf_cnpj_adqu,
     get_dt_emissao: dt_oper, get_valor_item: vl_tot_rec, get_info_compl: inf_comp,
-    get_cod_part: cpf_cnpj_adqu, get_cst_pis: cst_pis, get_cst_cofins: cst_cofins,
+    get_cst_pis: cst_pis, get_cst_cofins: cst_cofins,
     get_aliq_pis: aliq_pis, get_valor_pis: vl_pis, get_aliq_cofins: aliq_cofins,
     get_valor_cofins: vl_cofins, get_valor_bc_cofins: vl_bc_cofins
 });
@@ -946,6 +946,15 @@ impl CorrelationManager {
 // Padrão Builder Otimizado: Zero-Cost Abstractions & Functional Style
 // ============================================================================
 
+/// Origem da identificação do participante de um documento.
+#[derive(Debug, Clone, Copy)]
+enum Participante<'a> {
+    /// `COD_PART`: código livre do contribuinte, consultado somente no 0150.
+    Codigo(&'a str),
+    /// CNPJ ou CPF declarado no próprio registro.
+    Documento(&'a str),
+}
+
 /// Estrutura auxiliar para transportar dados do Pai de forma legível.
 /// Adicionado `Copy` e `Clone` para armazenamento eficiente (stack-only).
 /// Estrutura auxiliar para transportar dados do Pai de forma legível.
@@ -1146,13 +1155,22 @@ impl<'a> DocsBuilder<'a> {
             self.doc.descr_item = Some(desc.into());
         }
 
-        // 2. Resolve Participante (Lógica de precedência clara)
-        let cod_part = filho
-            .get_part_override() // 1. Override do Filho
-            .or_else(|| filho.get_cod_part()) // 2. Normal do Filho
-            .or(self.header.cod_part); // 3. Herança do Pai
+        // 2. Resolve Participante: documento declarado no filho; senão,
+        // COD_PART do filho; senão, o herdado do pai.
+        let participante = filho
+            .get_part_override()
+            .filter(|doc| !doc.is_empty())
+            .map(Participante::Documento)
+            .or_else(|| {
+                filho
+                    .get_cod_part()
+                    .or(self.header.cod_part)
+                    .map(Participante::Codigo)
+            });
 
-        self.apply_participant_info(cod_part);
+        if let Some(participante) = participante {
+            self.apply_participant_info(participante);
+        }
 
         self
     }
@@ -1177,49 +1195,31 @@ impl<'a> DocsBuilder<'a> {
         }
     }
 
-    /// Aplica dados do participante
-    fn apply_participant_info(&mut self, cod_part: Option<&str>) {
-        let Some(cod) = cod_part.filter(|s| !s.is_empty()) else {
-            return;
+    /// Aplica dados do participante. Só o nome ausente é completado por CNPJ/CPF.
+    fn apply_participant_info(&mut self, participante: Participante<'_>) {
+        let (cnpj, cpf, nome) = match participante {
+            Participante::Codigo(cod) => {
+                let Some(reg_0150) = self.ctx.participantes.get(cod) else {
+                    return;
+                };
+                (
+                    reg_0150.cnpj.clone(),
+                    reg_0150.cpf.clone(),
+                    reg_0150.nome.clone(),
+                )
+            }
+            Participante::Documento(doc) => (
+                Cnpj::new(doc).map(|cnpj| cnpj.as_str().into()),
+                Cpf::new(doc).map(|cpf| cpf.as_str().into()),
+                None,
+            ),
         };
 
-        if let Some(reg_0150) = self.ctx.participantes.get(cod) {
-            if let Some(cnpj) = &reg_0150.cnpj {
-                self.doc.participante_cnpj = Some(cnpj.clone());
-            }
-            if let Some(cpf) = &reg_0150.cpf {
-                self.doc.participante_cpf = Some(cpf.clone());
-            }
-            // Só o nome pode ser completado por CNPJ/CPF.
-            self.doc.participante_nome = reg_0150
-                .nome
-                .clone()
-                .or_else(|| {
-                    let cnpj = reg_0150.cnpj.as_deref()?;
-                    self.ctx.obter_nome_por_cnpj(cnpj)
-                })
-                .or_else(|| {
-                    let cpf = reg_0150.cpf.as_deref()?;
-                    self.ctx.obter_nome_por_cpf(cpf)
-                });
-            return;
-        }
-
-        match cod.len() {
-            14 => {
-                self.doc.participante_cnpj = Some(cod.into());
-                if let Some(nome) = self.ctx.obter_nome_por_cnpj(cod) {
-                    self.doc.participante_nome = Some(nome);
-                }
-            }
-            11 => {
-                self.doc.participante_cpf = Some(cod.into());
-                if let Some(nome) = self.ctx.obter_nome_por_cpf(cod) {
-                    self.doc.participante_nome = Some(nome);
-                }
-            }
-            _ => {}
-        }
+        self.doc.participante_nome = nome
+            .or_else(|| self.ctx.obter_nome_por_cnpj(cnpj.as_deref()?))
+            .or_else(|| self.ctx.obter_nome_por_cpf(cpf.as_deref()?));
+        self.doc.participante_cnpj = cnpj;
+        self.doc.participante_cpf = cpf;
     }
 
     fn with_values_and_classification<F>(mut self, filho: &F) -> Self

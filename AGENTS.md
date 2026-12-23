@@ -20,7 +20,13 @@ Vale para todos os blocos e registros (0, A, C, D, F, I, M, P, 1 e 9), para os d
 para as consolidações e para as chaves de acesso. Não substituir ausência de informação
 por zero, `00000000`, `<N/D>` ou qualquer outra coisa.
 Trata-se de auditoria fiscal: nada pode ser inventado.
-Exceção: (src/structures/sped_context.rs) fn consolidar_nomes_mais_frequentes()
+
+Exceções (lista fechada):
+
+1. (src/structures/sped_context.rs) fn consolidar_nomes_mais_frequentes()
+2. Data de Emissão: quando nem o registro nem o seu registro pai declaram a data,
+   usar o Período de Apuração (campo DT_INI do registro 0000). Vale somente para
+   a Data de Emissão; a Data de Entrada ausente permanece None.
 
 Seguir o
 'GUIA PRATICO DA EFD Contribuicoes - PIS e COFINS', versão 1.35 ou superior.
@@ -28,10 +34,8 @@ Seguir o
 ## 03. Proibição de Inferências Divergentes e Sobrescritas Indevidas
 
 Não aplicar inferências que divirjam do que a EFD declara e nunca sobrescrever campos
-cadastrais com informação fantasiosa, imprecisa ou incorreta. As consultas a 0140, 0150,
-0190, 0200, 0400, 0450 e 0500 usam o código declarado no registro. Nomes de participante
-ausentes podem ser completados por CNPJ/CPF; nenhum outro campo admite preenchimento
-por presunção. Classificações derivadas (natureza da base de cálculo, tipo de crédito,
+cadastrais com informação fantasiosa, imprecisa ou incorreta, fora das exceções do item 02.
+Classificações derivadas (natureza da base de cálculo, tipo de crédito,
 correlação PIS/COFINS) seguem o Guia Prático e jamais contradizem campo declarado.
 
 ## 04. Formatação Estrita de Chaves

@@ -166,3 +166,71 @@ fn f210_leva_a_base_e_os_creditos_do_mes() {
     assert_eq!(doc.valor_pis, Some(dec!(16.50)));
     assert_eq!(doc.valor_cofins, Some(dec!(76.00)));
 }
+
+fn f525(documento: &str) -> String {
+    reg("F525", 13, &[(2, "10,00"), (4, documento), (7, "10,00")])
+}
+
+#[test]
+fn codigo_ausente_no_0150_nao_vira_cnpj_nem_cpf() {
+    for codigo in ["98765432000198", "12345678901"] {
+        let doc = unico(&[
+            reg(
+                "A100",
+                23,
+                &[(2, "0"), (4, codigo), (10, "05012024"), (12, "10,00")],
+            ),
+            reg("A170", 20, &[(2, "1"), (5, "10,00")]),
+        ]);
+        assert_eq!(doc.participante_cnpj, None);
+        assert_eq!(doc.participante_cpf, None);
+    }
+}
+
+#[test]
+fn documento_declarado_recebe_o_nome_cadastrado() {
+    let doc = unico(&[
+        reg(
+            "0150",
+            15,
+            &[
+                (2, "F001"),
+                (3, "FORNECEDOR FICTICIO"),
+                (5, "98765432000198"),
+            ],
+        ),
+        f525("98765432000198"),
+    ]);
+    assert_eq!(doc.participante_cnpj.as_deref(), Some("98765432000198"));
+    assert_eq!(doc.participante_cpf, None);
+    assert_eq!(
+        doc.participante_nome.as_deref(),
+        Some("FORNECEDOR FICTICIO")
+    );
+}
+
+#[test]
+fn documento_declarado_sem_cadastro_fica_sem_nome() {
+    let doc = unico(&[f525("12345678901")]);
+    assert_eq!(doc.participante_cpf.as_deref(), Some("12345678901"));
+    assert_eq!(doc.participante_nome, None);
+}
+
+#[test]
+fn documento_declarado_nao_e_confundido_com_cod_part() {
+    let doc = unico(&[
+        reg(
+            "0150",
+            15,
+            &[
+                (2, "12345678901"),
+                (3, "OUTRA PESSOA FICTICIA"),
+                (5, "98765432000198"),
+            ],
+        ),
+        f525("12345678901"),
+    ]);
+    assert_eq!(doc.participante_cpf.as_deref(), Some("12345678901"));
+    assert_eq!(doc.participante_cnpj, None);
+    assert_eq!(doc.participante_nome, None);
+}
