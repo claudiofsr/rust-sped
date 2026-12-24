@@ -179,7 +179,6 @@ fn planejamento_usa_limite_de_90_por_cento_da_ram() {
     let files = vec![arquivo.path().to_path_buf()];
     let config = AppConfig {
         max_ram_bytes: 100,
-        mem_factor: 10.0,
         jobs: Some(4),
         ..Default::default()
     };
@@ -194,7 +193,6 @@ fn pool_global_preserva_paralelismo_interno_com_um_arquivo() {
     let files = vec![arquivo.path().to_path_buf()];
     let config = AppConfig {
         max_ram_bytes: crate::sysmem::GIB,
-        mem_factor: 1.0,
         jobs: Some(4),
         ..Default::default()
     };

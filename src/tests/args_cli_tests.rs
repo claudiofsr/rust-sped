@@ -14,8 +14,8 @@ fn dependencias_de_flags_no_cli() {
     assert!(Arguments::try_parse_from(["efd", "-r", "1", "-s", "-p", "--concat-csv"]).is_ok());
 
     assert!(Arguments::try_parse_from(["efd", "-f"]).is_ok());
-    assert!(Arguments::try_parse_from(["efd", "-r", "1", "--mem-factor", "4"]).is_ok());
-    assert!(Arguments::try_parse_from(["efd", "-r", "1", "-s", "--mem-factor", "4"]).is_ok());
+    assert!(Arguments::try_parse_from(["efd", "-r", "1", "4"]).is_ok());
+    assert!(Arguments::try_parse_from(["efd", "-r", "1", "4", "-s"]).is_ok());
 }
 
 #[test]

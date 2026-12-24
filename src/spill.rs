@@ -281,7 +281,6 @@ fn mapear(
         files,
         &pool,
         planejamento.arquivos_simultaneos,
-        config.mem_factor,
         |index, arquivo| processar_arquivo(config, spill_dir, &multi, arquivo, index, total),
     )?;
     log::debug!(

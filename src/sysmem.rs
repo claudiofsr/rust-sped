@@ -2,6 +2,10 @@
 //!
 //! Toda a dependência de `sysinfo` e a decisão unificada de quantos arquivos EFD
 //! processar em paralelo ficam centralizadas neste arquivo (Deep DRY).
+//!
+//! Política de RAM (única constante de limite):
+//! `FRACAO_MAX_RAM_DISPONIVEL` — reserva = total × (1 − fração); sob pressão quando
+//! `available < reserva`. Sem estimativa por tamanho de arquivo e sem fator multiplicativo.
 
 use std::{
     fs,
@@ -23,6 +27,9 @@ pub(crate) const MIB: u64 = 1024 * KIB;
 pub(crate) const GIB: u64 = 1024 * MIB;
 
 /// Fração máxima da RAM disponível que pode ser utilizada (90%).
+///
+/// Única autoridade de limite de RAM do projeto. A reserva implícita é
+/// `total × (1 − FRACAO_MAX_RAM_DISPONIVEL)` (10% da RAM total).
 pub const FRACAO_MAX_RAM_DISPONIVEL: f64 = 0.90;
 
 /// Usado quando a RAM não pode ser detectada (conservador).
@@ -40,7 +47,8 @@ pub struct RamDoSistema {
 pub struct PlanejamentoParalelo {
     /// Threads do pool Rayon (CPU / `--jobs`), usadas internamente por cada arquivo.
     pub threads_pool: usize,
-    /// Nº máximo de arquivos EFD analisados ao mesmo tempo (limitado a 90% da RAM).
+    /// Nº máximo de arquivos EFD analisados ao mesmo tempo (teto CPU/`--jobs`).
+    /// A admissão efetiva ainda obedece à pressão de RAM em tempo de execução.
     pub arquivos_simultaneos: usize,
 }
 
@@ -109,8 +117,25 @@ fn limitar_ram(bytes: u64) -> u64 {
 }
 
 /// Orçamento de RAM disponível neste instante (90%), reavaliado a cada chamada.
+#[allow(dead_code)]
 fn orcamento_atual() -> u64 {
     limitar_ram(orcamento_bruto(ram_do_sistema()))
+}
+
+/// Sob pressão quando a RAM disponível cai abaixo da reserva implícita:
+/// `total × (1 − FRACAO_MAX_RAM_DISPONIVEL)`.
+///
+/// Única regra de pressão; não há piso absoluto adicional.
+fn sob_pressao_ram() -> bool {
+    match ram_do_sistema() {
+        Some(ram) if ram.total > 0 => {
+            let reserva = ((ram.total as f64) * (1.0 - FRACAO_MAX_RAM_DISPONIVEL)).ceil() as u64;
+            ram.disponivel < reserva
+        }
+        // Sem detecção: não bloqueia por RAM (o teto de arquivos simultâneos
+        // continua limitado por CPU/`--jobs`).
+        _ => false,
+    }
 }
 
 struct EstadoAdmissao {
@@ -169,15 +194,16 @@ impl PortaoRam {
         self.condvar.notify_all();
     }
 
-    /// Aguarda até que `pico` caiba no orçamento atual (ou que não haja arquivos
-    /// em voo, garantindo progresso). Retorna `None` se a operação foi abortada.
-    fn tentar_admitir(&self, pico: u64, orcamento: impl Fn() -> u64) -> Option<GuardaEmVoo<'_>> {
+    /// Aguarda enquanto houver arquivos em voo e a RAM estiver sob pressão
+    /// (`available < total × (1 − FRACAO_MAX_RAM_DISPONIVEL)`).
+    /// Com `em_voo == 0` admite sempre (progresso garantido).
+    fn tentar_admitir(&self) -> Option<GuardaEmVoo<'_>> {
         let mut estado = self
             .estado
             .lock()
             .expect("mutex de admissão não deve ser envenenado");
 
-        while !estado.abortar && estado.em_voo > 0 && pico > orcamento() {
+        while !estado.abortar && estado.em_voo > 0 && sob_pressao_ram() {
             let (guard, _) = self
                 .condvar
                 .wait_timeout(estado, Duration::from_millis(200))
@@ -198,68 +224,42 @@ pub(crate) fn tamanho_do_arquivo(path: &Path) -> u64 {
     fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-fn pico_estimado_arquivo(path: &Path, mem_factor: f64) -> u64 {
-    let bytes = tamanho_do_arquivo(path);
-    (bytes as f64 * mem_factor.max(1.0)).ceil().max(1.0) as u64
-}
-
-/// Decide o nº de threads do pool Rayon e quantos arquivos EFD analisar
-/// simultaneamente obedecendo ao limite máximo de 90% da RAM disponível.
+/// Decide o nº de threads do pool Rayon e o teto de arquivos simultâneos.
 ///
-/// Separar `threads_pool` de `arquivos_simultaneos` evita estrangular o
-/// paralelismo interno (`read_and_parse_file`, `SpedContext`, blocos e Excel)
-/// quando a RAM restringe o lote a 1 ou poucos arquivos ao mesmo tempo.
+/// O teto de arquivos é `min(n_arquivos, threads_pool)` — limitado por CPU/`--jobs`.
+/// A admissão efetiva em tempo de execução ainda respeita a pressão de RAM
+/// (`FRACAO_MAX_RAM_DISPONIVEL`), sem estimativa por tamanho de arquivo.
 pub fn planejar_paralelismo(config: &AppConfig, files: &[PathBuf]) -> PlanejamentoParalelo {
     let threads_pool = config
         .jobs
         .unwrap_or_else(|| thread::available_parallelism().map_or(1, |n| n.get()))
         .max(1);
 
-    if files.is_empty() {
-        return PlanejamentoParalelo {
-            threads_pool,
-            arquivos_simultaneos: 1,
-        };
-    }
+    let arquivos_simultaneos = files.len().min(threads_pool).max(1);
 
-    let orcamento = orcamento_utilizavel(config);
-    let mut picos_desc: Vec<u64> = files
-        .iter()
-        .map(|p| pico_estimado_arquivo(p, config.mem_factor))
-        .collect();
-    picos_desc.sort_unstable_by(|a, b| b.cmp(a));
-
-    log::debug!(
-        "RAM: limite de {} (90% de {}); maior pico estimado {}.",
-        formatar_bytes(orcamento),
-        formatar_bytes(config.max_ram_bytes),
-        formatar_bytes(picos_desc[0])
-    );
-
-    let limite_arquivos = files.len().min(threads_pool);
-    let mut soma_acumulada: u128 = 0;
-    let mut por_ram = 0usize;
-    for &pico in picos_desc.iter().take(limite_arquivos) {
-        soma_acumulada += u128::from(pico);
-        if soma_acumulada <= u128::from(orcamento) {
-            por_ram += 1;
-        } else {
-            break;
-        }
-    }
-
-    if por_ram == 0 {
-        log::warn!(
-            "Pico estimado do maior arquivo ({}) excede o limite de 90% da RAM ({}): processando um arquivo por vez. Ajuste --mem-factor ou --jobs.",
-            formatar_bytes(picos_desc[0]),
-            formatar_bytes(orcamento)
+    if let Some(ram) = ram_do_sistema() {
+        log::debug!(
+            "RAM: total {}, disponível {}; reserva implícita {} (1 − {:.0}%). \
+             Paralelismo: {} arquivo(s) simultâneo(s) (teto CPU/jobs), {} threads Rayon.",
+            formatar_bytes(ram.total),
+            formatar_bytes(ram.disponivel),
+            formatar_bytes(((ram.total as f64) * (1.0 - FRACAO_MAX_RAM_DISPONIVEL)).ceil() as u64),
+            FRACAO_MAX_RAM_DISPONIVEL * 100.0,
+            arquivos_simultaneos,
+            threads_pool
         );
-        por_ram = 1;
+    } else {
+        log::debug!(
+            "Paralelismo: {} arquivo(s) simultâneo(s), {} threads Rayon \
+             (RAM não detectada; admissão sem bloqueio por pressão).",
+            arquivos_simultaneos,
+            threads_pool
+        );
     }
 
     PlanejamentoParalelo {
         threads_pool,
-        arquivos_simultaneos: por_ram,
+        arquivos_simultaneos,
     }
 }
 
@@ -280,14 +280,13 @@ pub fn criar_pool_rayon(threads: usize, contexto: &str) -> EFDResult<rayon::Thre
 /// agendando os maiores primeiro (LPT) para maximizar eficiência sem bloquear o pool Rayon,
 /// e devolvendo os resultados na ordem original dos índices.
 ///
-/// Cada arquivo só é admitido quando seu pico estimado (tamanho × `mem_factor`) cabe
-/// em 90% da RAM disponível atual, reavaliada em tempo de execução: subestimações do
-/// planejamento estático não estouram a memória.
+/// Cada arquivo só é admitido quando não há pressão de RAM
+/// (`available >= total × (1 − FRACAO_MAX_RAM_DISPONIVEL)`), reavaliada em tempo de
+/// execução. Com zero arquivos em voo a admissão é imediata (progresso garantido).
 pub fn processar_arquivos_em_paralelo<T, F>(
     files: &[PathBuf],
     pool: &rayon::ThreadPool,
     arquivos_simultaneos: usize,
-    mem_factor: f64,
     operacao: F,
 ) -> EFDResult<Vec<T>>
 where
@@ -328,11 +327,8 @@ where
                     let Some(&idx) = ordem.get(pos) else {
                         break;
                     };
-                    // Admissão atômica por RAM real: checagem e incremento de `em_voo` no mesmo lock.
-                    let Some(em_voo) = portao.tentar_admitir(
-                        pico_estimado_arquivo(&files[idx], mem_factor),
-                        orcamento_atual,
-                    ) else {
+                    // Admissão atômica por pressão de RAM real.
+                    let Some(em_voo) = portao.tentar_admitir() else {
                         break;
                     };
                     let resultado = pool.install(|| operacao(idx, &files[idx]));

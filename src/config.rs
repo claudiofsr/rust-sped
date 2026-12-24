@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 pub const OUTPUT_DIRECTORY: &str = "novo";
 pub const BASE_NAME: &str = "Info do Contribuinte EFD Contribuicoes";
-pub const MEMORY_FACTOR: f64 = 7.0;
 const EFD_PATTERN: &str = "**/PISCOFINS_[0-9][0-9]*_[0-9][0-9]*.txt";
 
 /// Configuração central da aplicação.
@@ -71,9 +70,6 @@ pub struct AppConfig {
     /// Orçamento de RAM disponível detectada, em bytes.
     pub max_ram_bytes: u64,
 
-    /// Fator de expansão memória/arquivo usado nas estimativas (`--mem-factor`).
-    pub mem_factor: f64,
-
     /// Limite de workers paralelos nos modos global, streaming e --keys (`--jobs`).
     pub jobs: Option<usize>,
 }
@@ -99,7 +95,6 @@ impl Default for AppConfig {
             xlsx_mensal: false,
             concat_csv: false,
             max_ram_bytes: crate::sysmem::orcamento_de_ram(),
-            mem_factor: MEMORY_FACTOR,
             jobs: None,
         }
     }
@@ -146,7 +141,6 @@ impl AppConfig {
             xlsx_mensal: args.xlsx_mensal,
             concat_csv: args.concat_csv,
             max_ram_bytes: crate::sysmem::orcamento_de_ram(),
-            mem_factor: args.mem_factor.max(1.0),
             jobs: args.jobs.map(|n| n.max(1)),
             base_name: BASE_NAME.to_string(),
             output_dir: PathBuf::from(OUTPUT_DIRECTORY),

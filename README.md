@@ -60,7 +60,6 @@ São localizados, inclusive em subdiretórios, os arquivos no padrão `PISCOFINS
 | `-t`, `--excluir-cst-49`        | No rateio da receita bruta, considera CST 1 a 9 em vez de 1 a 49                                                        |
 | `-m`, `--memory-mode MODO`      | Modo de memória do Excel: `low-memory` (padrão), `constant-memory` ou `in-memory`                                       |
 | `-j`, `--jobs N`                | Limita o número de workers paralelos                                                                                    |
-| `--mem-factor F`                | Estimativa de pico de RAM por tamanho de arquivo (padrão: 7)                                                            |
 | `-s`, `--stream`                | Ativa o modo streaming                                                                                                  |
 | `--xlsx-mensal`                 | Gera um Excel completo por arquivo (requer `-s`)                                                                        |
 | `--concat-csv`                  | Gera um CSV final único (requer `-s` e `-p`)                                                                            |
@@ -117,13 +116,15 @@ Neste modo não são gerados Excel nem CSV, e `-k` não pode ser combinado com `
 
 ## Memória e paralelismo
 
-O número de arquivos analisados simultaneamente é limitado a partir de uma estimativa: tamanho do arquivo × `--mem-factor`, dentro de 90% da RAM disponível. Se o maior arquivo exceder esse limite, o programa avisa e processa um arquivo por vez. Trata-se de uma estimativa, não de um teto garantido.
+O teto de arquivos simultâneos é `min(n_arquivos, --jobs|CPUs)`. A admissão em tempo de execução respeita um único limite: **90% da RAM** (`FRACAO_MAX_RAM_DISPONIVEL`).
 
-Para calibrar o fator, divida o _Maximum resident set size_ pelo tamanho do arquivo:
+Enquanto a RAM disponível estiver abaixo de 10% do total (reserva implícita), novos arquivos aguardam a conclusão dos que já estão em voo. Com zero arquivos em processamento, a admissão é imediata (progresso garantido). Não há fator multiplicativo por tamanho de arquivo.
 
 ```console
-/usr/bin/time -v efd-contribuicoes -r 1
+/usr/bin/time -v efd-contribuicoes -sr 1 8
+efd-contribuicoes -dr 1 12 -j 4
 ```
+
 
 ## CNPJ alfanumérico
 
@@ -214,7 +215,7 @@ efd-contribuicoes/
     ├── analyze_all.rs           # Orquestração padrão (lote) e escrita XLSX/CSV
     ├── spill.rs                 # Modo `--stream` com checkpoints em disco (`novo/spill/`)
     ├── keys.rs                  # Modo `-k`/`--keys` e particionamento por `ModeloDoc`
-    ├── sysmem.rs                # Detecção de RAM (cgroup) e planejamento paralelo (90%)
+    ├── sysmem.rs                # Detecção de RAM (cgroup), admissão dinâmica (90%) e pool Rayon
     ├── tabelas.rs               # Regras SPED: CST, Natureza BC, CFOP->NatBC, Créd. Presumido
     ├── traits.rs                # Traits de parsing, `DecimalExt` e agregações
     ├── utils.rs                 # Helpers genéricos de formatação, Rayon e testes

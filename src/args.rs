@@ -12,7 +12,7 @@ use std::{
     str,
 };
 
-use crate::{EFDResult, ExcelMemoryMode, MEMORY_FACTOR};
+use crate::{EFDResult, ExcelMemoryMode};
 
 /// Define os estilos de cores para o terminal (Interface Moderna).
 ///
@@ -94,15 +94,15 @@ Fluxo recomendado:
    # Gera um Excel completo por arquivo EFD em `novo/spill/`, sem Excel consolidado:
    efd-contribuicoes -sr 1 100 --xlsx-mensal -n
 
-6) Estratégia de memória do Excel, paralelismo e depuração (`-m`, `-j`, `--mem-factor`, `-d`):
+6) Estratégia de memória do Excel, paralelismo e depuração (`-m`, `-j`, `-d`):
    # Grava linhas progressivamente em disco (menor uso de RAM no Excel):
    efd-contribuicoes -r 1 12 -m constant-memory
 
    # Padrão equilibrado (`low-memory`) ou máximo desempenho em paralelo (`in-memory`):
    efd-contribuicoes -r 1 12 -m in-memory
 
-   # Limita workers paralelos e calibra fator de estimativa de RAM, com log de depuração:
-   efd-contribuicoes -dr 1 12 -j 4 --mem-factor 8
+   # Limita workers paralelos, com log de depuração:
+   efd-contribuicoes -dr 1 12 -j 4
 
 7) Autocompletar de shell (`-g`, `./scripts/update_completions.sh`):
    # Imprime o script de completions para Zsh (ou instale via `./scripts/update_completions.sh --install`):
@@ -241,16 +241,9 @@ pub struct Arguments {
 
     /// Limita o número de workers paralelos (padrão: número de CPUs).
     ///
-    /// O limite de RAM pode reduzir o número de arquivos simultâneos.
+    /// A admissão de arquivos em tempo de execução ainda respeita 90% da RAM disponível.
     #[arg(short, long, value_name = "N", help_heading = DESEMPENHO)]
     pub jobs: Option<usize>,
-
-    /// Estimativa do pico de RAM: tamanho do arquivo × F.
-    ///
-    /// Para calibrar, divida o "Maximum resident set size" de
-    /// `/usr/bin/time -v efd-contribuicoes -r 1` pelo tamanho do arquivo.
-    #[arg(long, value_name = "F", default_value_t = MEMORY_FACTOR, help_heading = DESEMPENHO)]
-    pub mem_factor: f64,
 
     /// Limpa a tela do terminal antes da análise.
     #[arg(short, long, help_heading = GERAL)]
