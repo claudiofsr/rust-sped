@@ -349,7 +349,7 @@ impl SpedContext {
         // 1) `documento`: junta todos os votos da mesma chave;
         // 2) `nome_normalizado`: deixa os candidatos já em ordem alfanumérica crescente;
         // 3) `ordem_cadastro`: coloca a grafia do primeiro `COD_PART` no início de cada grupo.
-        votos.par_sort_unstable_by(|a, b| {
+        votos.sort_unstable_by(|a, b| {
             (&a.documento, &a.nome_normalizado, a.ordem_cadastro).cmp(&(
                 &b.documento,
                 &b.nome_normalizado,
