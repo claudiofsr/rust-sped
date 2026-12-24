@@ -289,56 +289,91 @@ impl SpedContext {
     }
 
     /// Elege um nome por CNPJ, CNPJ base e CPF: cada 0150 com NOME é um voto e
-    /// vence com maioria simples. Empate ou dispersão: sem nome.
+    /// vence o mais frequente. Empate: escolhe por ordem alfanumerica.
     ///
     /// Caixa, espaços e pontuação não distinguem nomes; a grafia devolvida é a
     /// do primeiro cadastro (ordem de `COD_PART`).
+    ///
+    /// cargo test -- --show-output sped_context
     fn consolidar_nomes_mais_frequentes(
         participantes: &BTreeMap<Arc<str>, Registro0150>,
     ) -> HashMap<CompactString, Arc<str>> {
-        // (documento, nome comparável, ordem de cadastro, grafia declarada)
+        struct Voto<'a> {
+            documento: CompactString,
+            nome_normalizado: CompactString,
+            ordem_cadastro: usize,
+            nome_original: &'a Arc<str>,
+        }
+
         let mut votos = Vec::with_capacity(2 * participantes.len());
 
-        for (ordem, reg) in participantes.values().enumerate() {
-            let Some(nome) = &reg.nome else { continue };
-            let comparavel: CompactString = nome
+        // `participantes` é um `BTreeMap` ordenado por `COD_PART`; o índice `ordem_cadastro`
+        // preserva a prioridade da primeira grafia declarada no arquivo.
+        for (ordem_cadastro, reg) in participantes.values().enumerate() {
+            let Some(nome_original) = &reg.nome else {
+                continue;
+            };
+
+            // Remove pontuação/espaços e converte para maiúsculas para agrupar grafias equivalentes.
+            let nome_normalizado: CompactString = nome_original
                 .chars()
                 .filter(|c| c.is_alphanumeric())
                 .flat_map(char::to_uppercase)
                 .collect();
-            if comparavel.is_empty() {
+            if nome_normalizado.is_empty() {
                 continue;
             }
 
             let cnpj = reg.cnpj.as_deref().and_then(Cnpj::new);
             let cpf = reg.cpf.as_deref().and_then(Cpf::new);
+
+            // Um CNPJ gera dois votos (CNPJ completo e CNPJ base) e um CPF gera um voto.
+            // `Option::iter()` produz 0 ou 1 elemento, permitindo encadear as chaves
+            // sem alocar um `Vec` intermediário (14, 8 e 11 dígitos não colidem entre si).
             let documentos = cnpj
                 .iter()
-                .flat_map(|cnpj| [cnpj.as_str(), cnpj.base()])
+                .flat_map(|c| [c.as_str(), c.base()])
                 .chain(cpf.iter().map(Cpf::as_str));
 
             for documento in documentos {
-                votos.push((
-                    CompactString::from(documento),
-                    comparavel.clone(),
-                    ordem,
-                    nome,
-                ));
+                votos.push(Voto {
+                    documento: CompactString::from(documento),
+                    nome_normalizado: nome_normalizado.clone(),
+                    ordem_cadastro,
+                    nome_original,
+                });
             }
         }
 
-        // A ordem de cadastro torna a chave única: resultado determinístico.
-        votos.par_sort_unstable_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
+        // Ordenação em três níveis garante agrupamento contíguo e determinismo:
+        // 1) `documento`: junta todos os votos da mesma chave;
+        // 2) `nome_normalizado`: deixa os candidatos já em ordem alfanumérica crescente;
+        // 3) `ordem_cadastro`: coloca a grafia do primeiro `COD_PART` no início de cada grupo.
+        votos.par_sort_unstable_by(|a, b| {
+            (&a.documento, &a.nome_normalizado, a.ordem_cadastro).cmp(&(
+                &b.documento,
+                &b.nome_normalizado,
+                b.ordem_cadastro,
+            ))
+        });
 
         votos
-            .chunk_by(|a, b| a.0 == b.0)
-            .filter_map(|do_documento| {
-                let grupos = || do_documento.chunk_by(|a, b| a.1 == b.1);
-                let vencedor = grupos()
-                    .max_by_key(|do_nome| do_nome.len())
-                    .filter(|lider| grupos().filter(|g| g.len() == lider.len()).count() == 1)?;
-                let (documento, _, _, nome) = &vencedor[0];
-                Some((documento.clone(), Arc::clone(nome)))
+            // Fatia contígua com todos os votos de um mesmo CNPJ, CNPJ base ou CPF.
+            .chunk_by(|a, b| a.documento == b.documento)
+            .filter_map(|votos_do_documento| {
+                // Subfatia por nome normalizado e escolhe a mais frequente usando `Reverse(len)`.
+                // Em caso de empate, `min_by_key` retorna o primeiro grupo encontrado,
+                // que já é o menor em ordem alfanumérica graças à ordenação anterior.
+                let grupo_vencedor = votos_do_documento
+                    .chunk_by(|a, b| a.nome_normalizado == b.nome_normalizado)
+                    .min_by_key(|votos_do_nome| std::cmp::Reverse(votos_do_nome.len()))?;
+
+                // O primeiro voto do grupo vencedor possui o menor `ordem_cadastro`.
+                let primeiro_voto = grupo_vencedor.first()?;
+                Some((
+                    primeiro_voto.documento.clone(),
+                    Arc::clone(primeiro_voto.nome_original),
+                ))
             })
             .collect()
     }
