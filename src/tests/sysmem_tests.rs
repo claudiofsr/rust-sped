@@ -180,13 +180,18 @@ fn admissao_reavalia_a_ram_ate_o_pico_caber() {
     let consultas = Arc::new(AtomicUsize::new(0));
     let c = Arc::clone(&consultas);
     com_tempo_limite(move || {
-        aguardar_ram(1_000, &AtomicUsize::new(1), || {
+        let portao = PortaoRam::new();
+        let _em_voo = portao
+            .tentar_admitir(0, || 0)
+            .expect("primeiro slot deve ser admitido");
+        let admitido = portao.tentar_admitir(1_000, || {
             if c.fetch_add(1, Ordering::SeqCst) < 2 {
                 0
             } else {
                 2_000
             }
         });
+        assert!(admitido.is_some());
     });
     assert!(
         consultas.load(Ordering::SeqCst) >= 3,
@@ -196,10 +201,92 @@ fn admissao_reavalia_a_ram_ate_o_pico_caber() {
 
 #[test]
 fn admissao_imediata_quando_o_pico_cabe_na_ram_atual() {
-    com_tempo_limite(|| aguardar_ram(900, &AtomicUsize::new(3), || 900));
+    com_tempo_limite(|| {
+        let portao = PortaoRam::new();
+        let _g1 = portao.tentar_admitir(100, || 900).unwrap();
+        let _g2 = portao.tentar_admitir(100, || 900).unwrap();
+        let _g3 = portao.tentar_admitir(100, || 900).unwrap();
+        assert!(portao.tentar_admitir(900, || 900).is_some());
+    });
 }
 
 #[test]
 fn admissao_com_zero_arquivos_em_voo_garante_progresso() {
-    com_tempo_limite(|| aguardar_ram(u64::MAX, &AtomicUsize::new(0), || 0));
+    com_tempo_limite(|| {
+        let portao = PortaoRam::new();
+        assert!(portao.tentar_admitir(u64::MAX, || 0).is_some());
+    });
+}
+
+/// Regressão (Bug 1): sem exclusão mútua entre a checagem do orçamento e o
+/// incremento de `em_voo`, múltiplas threads despertam juntas e disparam
+/// arquivos simultaneamente acima do limite de RAM (TOCTOU).
+#[test]
+fn bug1_regressao_admissao_serializa_sem_estouro_simultaneo() {
+    com_tempo_limite(|| {
+        const WORKERS: usize = 4;
+        let portao = PortaoRam::new();
+        let barreira = std::sync::Barrier::new(WORKERS);
+        let ativos = AtomicUsize::new(0);
+        let max_ativos = AtomicUsize::new(0);
+        let concluidos = AtomicUsize::new(0);
+
+        thread::scope(|scope| {
+            for _ in 0..WORKERS {
+                scope.spawn(|| {
+                    barreira.wait();
+                    let guarda = portao
+                        .tentar_admitir(1_000, || 0)
+                        .expect("operação não foi abortada");
+                    let atual = ativos.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_ativos.fetch_max(atual, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(15));
+                    ativos.fetch_sub(1, Ordering::SeqCst);
+                    drop(guarda);
+                    concluidos.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        assert_eq!(concluidos.load(Ordering::SeqCst), WORKERS);
+        assert_eq!(
+            max_ativos.load(Ordering::SeqCst),
+            1,
+            "com orçamento insuficiente, apenas um arquivo por vez pode ser admitido"
+        );
+    });
+}
+
+/// Regressão (Bug 1): threads bloqueadas aguardando RAM devem acordar e sair
+/// imediatamente sem admitir novos arquivos quando outro worker abortar por erro.
+#[test]
+fn bug1_regressao_abortar_desbloqueia_espera_sem_admitir() {
+    com_tempo_limite(|| {
+        let portao = PortaoRam::new();
+        let _guarda_em_voo = portao
+            .tentar_admitir(1_000, || 0)
+            .expect("primeiro arquivo deve ser admitido");
+        let esperando = AtomicUsize::new(0);
+
+        thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                esperando.store(1, Ordering::Release);
+                portao.tentar_admitir(1_000, || 0).is_some()
+            });
+
+            while esperando.load(Ordering::Acquire) == 0 {
+                thread::yield_now();
+            }
+            thread::sleep(Duration::from_millis(20));
+            portao.abortar();
+
+            let admitido = handle
+                .join()
+                .expect("thread de espera não deve entrar em pânico");
+            assert!(
+                !admitido,
+                "após abortar, thread em espera deve sair sem admitir novo arquivo"
+            );
+        });
+    });
 }

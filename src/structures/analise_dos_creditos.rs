@@ -22,9 +22,9 @@ use crate::{
     AppConfig, CSTOption, CodigoDoCredito, CodigoSituacaoTributaria, DECIMAL_ALIQ, DecimalExt,
     Despise, DocsFiscais, EFDResult, ExcelExtension, MesesDoAno, NatBCOption, NaturezaBaseCalculo,
     RowStyle, TipoDeCredito, TipoDeOperacao, TipoDeRateio, Tributo, apurar_receita_bruta,
-    consolidar_registros, display_cst, display_decimal, display_mes, display_value,
-    realizar_somas_trimestrais, serialize_cst, serialize_natureza_opt, serialize_option_decimal,
-    somar_opt, verificar_periodo_multiplo,
+    cnpjs_com_periodo_multiplo, consolidar_registros, display_cst, display_decimal, display_mes,
+    display_value, realizar_somas_trimestrais_por_cnpj, serialize_cst, serialize_natureza_opt,
+    serialize_option_decimal, somar_opt,
 };
 
 use CodigoSituacaoTributaria::*;
@@ -543,9 +543,10 @@ pub fn finalizar_natureza(
         &base_creditos,
     ));
 
-    // Somas trimestrais (usando função do utils.rs)
-    if verificar_periodo_multiplo(&base_creditos) {
-        realizar_somas_trimestrais(&mut base_creditos);
+    // Somas trimestrais apenas para os CNPJs com múltiplos períodos
+    let cnpjs_multiplos = cnpjs_com_periodo_multiplo(&base_creditos);
+    if !cnpjs_multiplos.is_empty() {
+        realizar_somas_trimestrais_por_cnpj(&mut base_creditos, &cnpjs_multiplos);
     }
 
     let base_creditos_ordenado: Vec<(Chaves, Valores)> = ordenar(base_creditos);

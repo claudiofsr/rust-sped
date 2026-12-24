@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 pub const OUTPUT_DIRECTORY: &str = "novo";
 pub const BASE_NAME: &str = "Info do Contribuinte EFD Contribuicoes";
+pub const MEMORY_FACTOR: f64 = 7.0;
 const EFD_PATTERN: &str = "**/PISCOFINS_[0-9][0-9]*_[0-9][0-9]*.txt";
 
 /// Configuração central da aplicação.
@@ -98,7 +99,7 @@ impl Default for AppConfig {
             xlsx_mensal: false,
             concat_csv: false,
             max_ram_bytes: crate::sysmem::orcamento_de_ram(),
-            mem_factor: 6.0,
+            mem_factor: MEMORY_FACTOR,
             jobs: None,
         }
     }

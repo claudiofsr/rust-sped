@@ -7,8 +7,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -113,12 +113,84 @@ fn orcamento_atual() -> u64 {
     limitar_ram(orcamento_bruto(ram_do_sistema()))
 }
 
-/// Admissão por RAM real: aguarda até que o pico estimado do próximo arquivo
-/// caiba no orçamento atual, que já reflete o consumo dos arquivos em voo.
-/// Com nenhum arquivo em voo, admite de imediato (um por vez) para garantir progresso.
-fn aguardar_ram(pico: u64, em_voo: &AtomicUsize, orcamento: impl Fn() -> u64) {
-    while em_voo.load(Ordering::Acquire) > 0 && pico > orcamento() {
-        thread::sleep(Duration::from_millis(200));
+struct EstadoAdmissao {
+    em_voo: usize,
+    abortar: bool,
+}
+
+/// Portão de admissão por RAM: serializa a checagem de orçamento com o incremento
+/// de `em_voo` (evita corrida TOCTOU) e acorda threads em espera imediatamente
+/// ao concluir um arquivo ou abortar por erro.
+struct PortaoRam {
+    estado: Mutex<EstadoAdmissao>,
+    condvar: Condvar,
+}
+
+struct GuardaEmVoo<'a> {
+    portao: &'a PortaoRam,
+}
+
+impl Drop for GuardaEmVoo<'_> {
+    fn drop(&mut self) {
+        let mut estado = self
+            .portao
+            .estado
+            .lock()
+            .expect("mutex de admissão não deve ser envenenado");
+        estado.em_voo = estado.em_voo.saturating_sub(1);
+        self.portao.condvar.notify_all();
+    }
+}
+
+impl PortaoRam {
+    fn new() -> Self {
+        Self {
+            estado: Mutex::new(EstadoAdmissao {
+                em_voo: 0,
+                abortar: false,
+            }),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn esta_abortado(&self) -> bool {
+        self.estado
+            .lock()
+            .expect("mutex de admissão não deve ser envenenado")
+            .abortar
+    }
+
+    fn abortar(&self) {
+        let mut estado = self
+            .estado
+            .lock()
+            .expect("mutex de admissão não deve ser envenenado");
+        estado.abortar = true;
+        self.condvar.notify_all();
+    }
+
+    /// Aguarda até que `pico` caiba no orçamento atual (ou que não haja arquivos
+    /// em voo, garantindo progresso). Retorna `None` se a operação foi abortada.
+    fn tentar_admitir(&self, pico: u64, orcamento: impl Fn() -> u64) -> Option<GuardaEmVoo<'_>> {
+        let mut estado = self
+            .estado
+            .lock()
+            .expect("mutex de admissão não deve ser envenenado");
+
+        while !estado.abortar && estado.em_voo > 0 && pico > orcamento() {
+            let (guard, _) = self
+                .condvar
+                .wait_timeout(estado, Duration::from_millis(200))
+                .expect("mutex de admissão não deve ser envenenado");
+            estado = guard;
+        }
+
+        if estado.abortar {
+            return None;
+        }
+
+        estado.em_voo += 1;
+        Some(GuardaEmVoo { portao: self })
     }
 }
 
@@ -245,27 +317,26 @@ where
 
     let slots: Mutex<Vec<Option<T>>> = Mutex::new((0..files.len()).map(|_| None).collect());
     let proximo = AtomicUsize::new(0);
-    let em_voo = AtomicUsize::new(0);
-    let abortar = AtomicBool::new(false);
+    let portao = PortaoRam::new();
     let primeiro_erro: Mutex<Option<EFDError>> = Mutex::new(None);
 
     thread::scope(|scope| {
         for _ in 0..workers_arquivo {
             scope.spawn(|| {
-                while !abortar.load(Ordering::Relaxed) {
+                while !portao.esta_abortado() {
                     let pos = proximo.fetch_add(1, Ordering::Relaxed);
                     let Some(&idx) = ordem.get(pos) else {
                         break;
                     };
-                    // Admissão por RAM real (o planejamento estático pode subestimar o pico).
-                    aguardar_ram(
+                    // Admissão atômica por RAM real: checagem e incremento de `em_voo` no mesmo lock.
+                    let Some(em_voo) = portao.tentar_admitir(
                         pico_estimado_arquivo(&files[idx], mem_factor),
-                        &em_voo,
                         orcamento_atual,
-                    );
-                    em_voo.fetch_add(1, Ordering::AcqRel);
+                    ) else {
+                        break;
+                    };
                     let resultado = pool.install(|| operacao(idx, &files[idx]));
-                    em_voo.fetch_sub(1, Ordering::AcqRel);
+                    drop(em_voo);
                     match resultado {
                         Ok(valor) => {
                             slots
@@ -274,7 +345,7 @@ where
                                 Some(valor);
                         }
                         Err(erro) => {
-                            abortar.store(true, Ordering::Relaxed);
+                            portao.abortar();
                             let mut guarda = primeiro_erro
                                 .lock()
                                 .expect("mutex de erro não deve ser envenenado");

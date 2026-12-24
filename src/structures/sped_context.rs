@@ -190,13 +190,28 @@ impl SpedContext {
         self.registro_0111 = Some(r.clone());
     }
 
+    /// Normaliza o CNPJ do estabelecimento (alfanumérico em maiúsculas, sem separadores).
+    /// Mantém fallback em maiúsculas para não rejeitar massas fictícias de testes.
+    pub(crate) fn normalizar_cnpj_estabelecimento(cnpj: &str) -> Arc<str> {
+        match Cnpj::new(cnpj) {
+            Some(valido) => Arc::from(valido.as_str()),
+            None => Arc::from(cnpj.to_ascii_uppercase()),
+        }
+    }
+
+    pub(crate) fn normalizar_cnpj_estabelecimento_opt(cnpj: Option<&str>) -> Option<Arc<str>> {
+        cnpj.filter(|s| !s.is_empty())
+            .map(Self::normalizar_cnpj_estabelecimento)
+    }
+
     /// Registro 0140: Tabela de Cadastro de Estabelecimentos
     fn handle_0140(&mut self, r: &Registro0140) {
         if let (Some(cnpj), Some(nome)) = (&r.cnpj, &r.nome)
             && !cnpj.is_empty()
             && !nome.is_empty()
         {
-            self.estabelecimentos.insert(cnpj.clone(), nome.clone());
+            let cnpj_norm = Self::normalizar_cnpj_estabelecimento(cnpj);
+            self.estabelecimentos.insert(cnpj_norm, nome.clone());
         }
     }
 
@@ -282,8 +297,11 @@ impl SpedContext {
     ) -> Option<Arc<str>> {
         self.estabelecimentos
             .get(estabelecimento_cnpj)
-            // Clona o Arc<str> (apenas incrementa contador, nanosegundos)
             .cloned()
+            .or_else(|| {
+                let norm = Self::normalizar_cnpj_estabelecimento(estabelecimento_cnpj);
+                self.estabelecimentos.get(&norm).cloned()
+            })
             // Se não achar, usa o fallback (também Arc clone barato)
             .or_else(|| self.matriz_estabelecimento_nome.clone())
     }

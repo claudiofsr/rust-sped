@@ -199,8 +199,7 @@ macro_rules! impl_filho {
 #[macro_export]
 macro_rules! capture_cnpj {
     ($target:expr, $rec:expr) => {
-        // r.cnpj é Option<Arc<str>>. Clonar o Arc é custo zero.
-        $target = $rec.cnpj.to_arc()
+        $target = $crate::SpedContext::normalizar_cnpj_estabelecimento_opt($rec.cnpj.as_deref())
     };
 }
 

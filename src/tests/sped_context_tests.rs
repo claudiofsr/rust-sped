@@ -298,8 +298,8 @@ fn passo_a_passo_didatico_consolidar_nomes_mais_frequentes() -> EFDResult<()> {
 
     println!("\n[PASSO 0] Participantes armazenados no BTreeMap (ordenados por COD_PART):");
     println!(
-        "  {:<8} | {:<14} | {:<11} | {}",
-        "COD_PART", "CNPJ", "CPF", "NOME"
+        "  {:<8} | {:<14} | {:<11} | NOME",
+        "COD_PART", "CNPJ", "CPF",
     );
     println!("  ---------+----------------+-------------+-------------------");
     for (cod_part, reg) in &ctx.participantes {
@@ -372,8 +372,8 @@ fn passo_a_passo_didatico_consolidar_nomes_mais_frequentes() -> EFDResult<()> {
 
     println!("\n[PASSO 2] Votos ordenados por (documento, nome_normalizado, ordem_cadastro):");
     println!(
-        "  {:<3} | {:<14} | {:<16} | {:<5} | {}",
-        "#", "documento", "nome_normalizado", "ordem", "nome_original"
+        "  {:<3} | {:<14} | {:<16} | {:<5} | nome_original",
+        "#", "documento", "nome_normalizado", "ordem"
     );
     println!("  ----+----------------+------------------+-------+-------------------");
     for (idx, v) in votos.iter().enumerate() {
@@ -391,8 +391,8 @@ fn passo_a_passo_didatico_consolidar_nomes_mais_frequentes() -> EFDResult<()> {
             let doc = &votos_do_documento[0].documento;
             println!("  Documento {doc}:");
             println!(
-                "    {:<16} | {:<5} | {:<10} | {}",
-                "candidato", "votos", "chave_min", "grafias"
+                "    {:<16} | {:<5} | {:<10} | grafias",
+                "candidato", "votos", "chave_min",
             );
             println!(
                 "    -----------------+-------+------------+-----------------------------------------------"
@@ -434,7 +434,7 @@ fn passo_a_passo_didatico_consolidar_nomes_mais_frequentes() -> EFDResult<()> {
         .collect();
 
     println!("[PASSO 4] Mapa final consolidado (documento -> nome_eleito):");
-    println!("  {:<14} | {}", "documento", "nome_eleito");
+    println!("  {:<14} | nome_eleito", "documento");
     println!("  ---------------+-------------------");
     let ordenado_para_exibir: BTreeMap<_, _> = resultado_didatico.iter().collect();
     for (doc, nome) in ordenado_para_exibir {

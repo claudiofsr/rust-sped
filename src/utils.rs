@@ -1,10 +1,18 @@
-use crate::{DATE_FORMAT, DECIMAL_VALOR, DecimalExt, EFDResult, Mes, MesesDoAno};
+use crate::{CNPJBase, DATE_FORMAT, DECIMAL_VALOR, DecimalExt, EFDResult, Mes, MesesDoAno};
 use chrono::Local;
+use compact_str::CompactString;
 use log::LevelFilter;
 use rayon::prelude::*;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Serializer;
-use std::{collections::HashMap, fmt::Display, fs, hash::Hash, io::Write, ops::AddAssign};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Display,
+    fs,
+    hash::Hash,
+    io::Write,
+    ops::AddAssign,
+};
 use tempfile::NamedTempFile;
 
 /// Create a named temporary file and write some data into it
@@ -110,27 +118,43 @@ where
     K: Mes + Eq + Hash + Clone + Send + Sync, // K = Chaves
     V: Clone + AddAssign + Send + Sync,       // V = Valores
 {
-    // Passo 1: Calcular as somas (Funcional e Imutável até o fold)
+    somar_trimestres_com_filtro(mapa_original, |_| true);
+}
+
+/// Realiza somas trimestrais apenas para os `cnpj_base` presentes em `cnpjs`.
+pub fn realizar_somas_trimestrais_por_cnpj<K, V>(
+    mapa_original: &mut HashMap<K, V>,
+    cnpjs: &HashSet<CompactString>,
+) where
+    K: Mes + CNPJBase + Eq + Hash + Clone + Send + Sync,
+    V: Clone + AddAssign + Send + Sync,
+{
+    somar_trimestres_com_filtro(mapa_original, |chave| {
+        cnpjs.contains(&chave.get_cnpj_base())
+    });
+}
+
+fn somar_trimestres_com_filtro<K, V>(
+    mapa_original: &mut HashMap<K, V>,
+    incluir: impl Fn(&K) -> bool + Sync,
+) where
+    K: Mes + Eq + Hash + Clone + Send + Sync,
+    V: Clone + AddAssign + Send + Sync,
+{
     let somas_mensais = mapa_original
-        .par_iter() // 1. Itera em paralelo (várias threads)
-        // Filtra para não somar linhas que JÁ SÃO somas (caso rode a função 2x)
-        .filter(|(chave, _)| !chave.is_total_trimestral()) // Filtra apenas linhas mensais
+        .par_iter()
+        .filter(|(chave, _)| !chave.is_total_trimestral() && incluir(chave))
         .map(|(chave, valor)| {
             let mut chave_soma_trimestral = chave.clone();
-            // Muda o mês para None para fins de soma e ordenação.
             chave_soma_trimestral.set_mes_para_total();
             (chave_soma_trimestral, valor)
         })
-        // 2. FOLD: Cada thread constrói um HashMap local acumulado
         .fold(HashMap::new, |mut acc, (chave, valor)| {
-            // Se a chave já existe (mesmo trimestre/ano/cnpj), soma os valores.
-            // Se não, insere o novo valor.
             acc.entry(chave)
                 .and_modify(|v| *v += valor.clone())
                 .or_insert_with(|| valor.clone());
             acc
         })
-        // 3. REDUCE: Funde os HashMaps de todas as threads em um só
         .reduce(HashMap::new, |mut mapa_a, mapa_b| {
             for (k, v) in mapa_b {
                 mapa_a
@@ -141,7 +165,6 @@ where
             mapa_a
         });
 
-    // Merge final no mapa original
     mapa_original.extend(somas_mensais);
 }
 

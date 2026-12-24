@@ -19,8 +19,9 @@ use tabled::{
 
 use crate::{
     CSTOption, CodigoSituacaoTributaria, Despise, DocsFiscais, EFDResult, ExcelExtension,
-    MesesDoAno, RowStyle, consolidar_registros, display_decimal, display_mes, display_value,
-    realizar_somas_trimestrais, serialize_option_decimal, somar_opt, verificar_periodo_multiplo,
+    MesesDoAno, RowStyle, cnpjs_com_periodo_multiplo, consolidar_registros, display_decimal,
+    display_mes, display_value, realizar_somas_trimestrais_por_cnpj, serialize_option_decimal,
+    somar_opt,
 };
 
 // ==============================================================================
@@ -275,9 +276,10 @@ pub fn finalizar_cst(
     // 2. Somas Parciais (Totais por grupo)
     realizar_soma_parcial(&mut resultado);
 
-    // 3. Somas Trimestrais (Se aplicável)
-    if verificar_periodo_multiplo(&resultado) {
-        realizar_somas_trimestrais(&mut resultado);
+    // 3. Somas Trimestrais apenas para os CNPJs com múltiplos períodos
+    let cnpjs_multiplos = cnpjs_com_periodo_multiplo(&resultado);
+    if !cnpjs_multiplos.is_empty() {
+        realizar_somas_trimestrais_por_cnpj(&mut resultado, &cnpjs_multiplos);
     }
 
     // 4. Ordenação

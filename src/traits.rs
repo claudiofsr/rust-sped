@@ -107,40 +107,39 @@ impl CNPJBase for Keys {
 }
 // --- Final: Impl traits to keys ---
 
-pub fn verificar_periodo_multiplo<T, U>(resultado: &HashMap<T, U>) -> bool
+/// Retorna os CNPJs base que possuem mais de um período (Ano/Mês) distinto.
+pub fn cnpjs_com_periodo_multiplo<T, U>(resultado: &HashMap<T, U>) -> HashSet<CompactString>
 where
     T: Ano + Mes + Cst + CNPJBase,
 {
-    // Mapa: CNPJ -> Conjunto de Períodos (AnoMes)
     let mut map_cnpj_periodos: HashMap<CompactString, HashSet<u32>> = HashMap::new();
 
     for chave in resultado.keys() {
-        // Ignora chaves sem CST definido
         if chave.get_cst().is_none() {
             continue;
         }
 
-        // Valida Ano e Mes
         if let (Some(ano), Some(mes)) = (chave.get_ano(), chave.get_mes()) {
             let ano_mes = (ano as u32) * 100 + (mes as u32);
-
-            // 1. Obtém (ou cria) o HashSet para este CNPJ
-            let periodos = map_cnpj_periodos.entry(chave.get_cnpj_base()).or_default();
-
-            // 2. Insere o novo período (simplificação solicitada)
-            periodos.insert(ano_mes);
-
-            // 3. Otimização "Fail Fast":
-            // Se detectarmos mais de 1 período para este CNPJ, paramos imediatamente.
-            // Não é necessário continuar processando o resto do arquivo.
-            if periodos.len() > 1 {
-                return true;
-            }
+            map_cnpj_periodos
+                .entry(chave.get_cnpj_base())
+                .or_default()
+                .insert(ano_mes);
         }
     }
 
-    // Se percorreu tudo e nenhum CNPJ teve > 1 período
-    false
+    map_cnpj_periodos
+        .into_iter()
+        .filter(|(_, periodos)| periodos.len() > 1)
+        .map(|(cnpj, _)| cnpj)
+        .collect()
+}
+
+pub fn verificar_periodo_multiplo<T, U>(resultado: &HashMap<T, U>) -> bool
+where
+    T: Ano + Mes + Cst + CNPJBase,
+{
+    !cnpjs_com_periodo_multiplo(resultado).is_empty()
 }
 
 // --- AllValues --- //
@@ -865,7 +864,7 @@ impl<T: AsRef<str>> ToNaiveDate for Option<T> {
         field_name: &str,
     ) -> EFDResult<Option<NaiveDate>> {
         self.as_ref()
-            .map(|s| s.as_ref()) // Obtém a referência &str sem custo de cópia.
+            .map(|s| s.as_ref().trim()) // Remove espaços antes de verificar vazio.
             .filter(|s| !s.is_empty())
             .map(|s| {
                 let bytes = s.as_bytes();

@@ -1518,7 +1518,7 @@ pub fn process_block_lines(
                     .flat_map(|establ_slice| {
                         // 1. Extração do contexto de CNPJ do estabelecimento
                         let current_cnpj = if let Some(BlocoA::RA010(r)) = establ_slice.first() {
-                            r.cnpj.to_arc()
+                            SpedContext::normalizar_cnpj_estabelecimento_opt(r.cnpj.as_deref())
                         } else {
                             None
                         };
@@ -1596,7 +1596,7 @@ pub fn process_block_lines(
                     .flat_map(|establ_slice| {
                         // Captura o CNPJ do estabelecimento para este slice
                         let current_cnpj = if let Some(BlocoC::RC010(r)) = establ_slice.first() {
-                            r.cnpj.to_arc()
+                            SpedContext::normalizar_cnpj_estabelecimento_opt(r.cnpj.as_deref())
                         } else {
                             None
                         };
@@ -1656,7 +1656,7 @@ pub fn process_block_lines(
                     .flat_map(|establ_slice| {
                         // Extração do contexto de CNPJ do estabelecimento atual
                         let current_cnpj = if let Some(BlocoD::RD010(r)) = establ_slice.first() {
-                            r.cnpj.to_arc()
+                            SpedContext::normalizar_cnpj_estabelecimento_opt(r.cnpj.as_deref())
                         } else {
                             None
                         };
@@ -1707,7 +1707,7 @@ pub fn process_block_lines(
                         // Extraímos o contexto (CNPJ) do início do slice de forma segura
                         // Isso permite que cada thread interna comece já sabendo a quem pertence o dado.
                         let initial_cnpj = if let Some(BlocoF::RF010(reg)) = establ_slice.first() {
-                            reg.cnpj.to_arc()
+                            SpedContext::normalizar_cnpj_estabelecimento_opt(reg.cnpj.as_deref())
                         } else {
                             None
                         };
@@ -1786,9 +1786,7 @@ impl<'a> BlocoAExtractor<'a> {
         for bloco_a in records {
             match bloco_a {
                 // A010: Identificação do Estabelecimento
-                BlocoA::RA010(r) => {
-                    self.current_cnpj = r.cnpj.to_arc();
-                }
+                BlocoA::RA010(r) => capture_cnpj!(self.current_cnpj, r),
 
                 // A100: Registro Pai (Documento Fiscal)
                 BlocoA::RA100(r) => {
@@ -1862,7 +1860,17 @@ impl<'a> BlocoCExtractor<'a> {
                     docs.push(doc)
                 }
                 BlocoC::RC175(reg) => {
-                    process_child_and_parent!(docs, ctx, self.current_cnpj, reg, self.c100)
+                    if self.c100.is_some() {
+                        docs.push(
+                            DocsBuilder::from_child_and_header(
+                                ctx,
+                                reg,
+                                self.header.clone(),
+                                self.current_cnpj.clone(),
+                            )
+                            .build(),
+                        );
+                    }
                 }
                 // --- Operações com ST (C180-C185) ---
                 BlocoC::RC180(pai) => {
