@@ -2,7 +2,7 @@
 """
 Audita os nomes de participantes gravados em
 `novo/Info do Contribuinte EFD Contribuicoes.csv` comparando-os com a fonte da
-verdade (`PISCOFINS*.txt`) segundo as regras reais do projeto:
+verdade (arquivos SPED EFD, registro 0150) segundo as regras reais do projeto:
 
 1. Leitura e Parse (`analyze_one.rs`, `parser.rs`, `traits.rs`):
    - Quebra de linhas exclusivamente por `b'\\n'` (sem quebrar em `\\r` isolado).
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import sys
 from collections import defaultdict
@@ -34,9 +35,42 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ESPACOS_DUPLOS_RE = re.compile(r" {2,}")
+DIRETORIOS_IGNORADOS = {".git", "target", "novo", ".cargo", "__pycache__"}
 
 # Registros que usam `get_part_override` (`Participante::Documento`) no `extractor.rs`.
 REGISTROS_DOC_DIRETO = {"C191", "C195", "F200", "F525"}
+
+EXEMPLOS_USO = """\
+EXEMPLOS DE USO — nomes-mais-frequentes.py
+
+1) Auditoria padrão (lê `novo/Info do Contribuinte EFD Contribuicoes.csv` e SPEDs em `.`):
+   ./scripts/nomes-mais-frequentes.py
+
+2) Exibir empates do registro 0150 resolvidos por ordem alfanumérica (até 25 por padrão):
+   ./scripts/nomes-mais-frequentes.py -m
+   ./scripts/nomes-mais-frequentes.py --mostrar-empates
+
+3) Exibir até N empates resolvidos (ou 0 para mostrar todos):
+   ./scripts/nomes-mais-frequentes.py -m 20
+   ./scripts/nomes-mais-frequentes.py --mostrar-empates 20
+   ./scripts/nomes-mais-frequentes.py -m 0
+
+4) Limitar o número máximo de divergências detalhadas:
+   ./scripts/nomes-mais-frequentes.py --max-exemplos 10
+
+5) Auditar os 20 arquivos SPED reais após gerar o CSV:
+   efd-contribuicoes -cpr 1 20
+   ./scripts/nomes-mais-frequentes.py -m 20
+
+6) Auditar um CSV específico contra SPEDs localizados em outro diretório:
+   ./scripts/nomes-mais-frequentes.py \\
+       --csv "novo/Info do Contribuinte EFD Contribuicoes.csv" \\
+       --sped-dir /caminho/dos/speds
+
+7) Exibir ajuda ou esta lista de exemplos:
+   ./scripts/nomes-mais-frequentes.py -h
+   ./scripts/nomes-mais-frequentes.py -e
+"""
 
 
 @dataclass(frozen=True)
@@ -72,6 +106,16 @@ class DadosSped:
     consolidados: dict[str, ResultadoDocumento]
     cod_part_por_linha: dict[int, str]
     reg_por_linha: dict[int, str]
+
+
+def inteiro_nao_negativo(valor: str) -> int:
+    try:
+        n = int(valor)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"inteiro inválido: {valor!r}") from err
+    if n < 0:
+        raise argparse.ArgumentTypeError("o valor deve ser >= 0")
+    return n
 
 
 def colapsar_espacos(texto: str) -> str:
@@ -123,6 +167,45 @@ def ler_linhas_sped(caminho: Path) -> list[str]:
         except UnicodeDecodeError:
             linhas.append(linha_bytes.decode("cp1252", errors="replace"))
     return linhas
+
+
+def indexar_speds(sped_dir: Path) -> dict[str, Path]:
+    """Localiza `PISCOFINS*.txt` (case-insensitive) recursivamente, ignorando build/saída."""
+    encontrados: dict[str, Path] = {}
+    for raiz, dirs, arquivos in os.walk(sped_dir):
+        dirs[:] = sorted(d for d in dirs if d not in DIRETORIOS_IGNORADOS)
+        for nome in sorted(arquivos):
+            nome_lower = nome.lower()
+            if nome_lower.startswith("piscofins") and nome_lower.endswith(".txt"):
+                encontrados.setdefault(nome, Path(raiz) / nome)
+    return encontrados
+
+
+def resolver_caminho_sped(
+    raw_arquivo: str, sped_dir: Path, speds_indexados: dict[str, Path]
+) -> Path | None:
+    """Resolve caminho direto (ex.: `examples/efd_data_random`) ou basename indexado."""
+    if not raw_arquivo:
+        return None
+
+    candidato_rel = sped_dir / raw_arquivo
+    if candidato_rel.is_file():
+        return candidato_rel
+
+    candidato_direto = Path(raw_arquivo)
+    if candidato_direto.is_file():
+        return candidato_direto
+
+    nome = candidato_direto.name
+    if nome in speds_indexados:
+        return speds_indexados[nome]
+
+    nome_lower = nome.lower()
+    for k, caminho in speds_indexados.items():
+        if k.lower() == nome_lower:
+            return caminho
+
+    return None
 
 
 def consolidar_nomes_mais_frequentes(
@@ -333,40 +416,116 @@ def detectar_indices_colunas(
     }
 
 
-def main() -> int:
+def criar_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Valida nomes de participantes do CSV contra os registros 0150 dos SPEDs."
+        prog="nomes-mais-frequentes.py",
+        add_help=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Audita os nomes de participantes gravados no CSV gerado pelo "
+            "`efd-contribuicoes` comparando-os com a fonte da verdade (registros 0150 "
+            "dos arquivos SPED EFD)."
+        ),
+        epilog="Dica: execute com `-e` / `--exemplos` para ver exemplos completos de uso.",
     )
     parser.add_argument(
         "--csv",
         type=Path,
         default=Path("novo/Info do Contribuinte EFD Contribuicoes.csv"),
-        help="Caminho do CSV gerado (padrão: novo/Info do Contribuinte EFD Contribuicoes.csv)",
+        metavar="CAMINHO",
+        help="Caminho do CSV gerado (padrão: novo/Info do Contribuinte EFD Contribuicoes.csv).",
     )
     parser.add_argument(
         "--sped-dir",
         type=Path,
         default=Path("."),
-        help="Diretório contendo os arquivos PISCOFINS*.txt (padrão: .)",
+        metavar="DIR",
+        help="Diretório base para localizar os arquivos SPED (padrão: .).",
     )
-    parser.add_argument("--col-arquivo", type=int, default=1)
-    parser.add_argument("--col-linha-efd", type=int, default=2)
-    parser.add_argument("--col-registro", type=int, default=13)
-    parser.add_argument("--col-cnpj", type=int, default=17)
-    parser.add_argument("--col-cpf", type=int, default=18)
-    parser.add_argument("--col-nome", type=int, default=19)
+    parser.add_argument(
+        "--col-arquivo",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Índice 0-based da coluna de arquivo no CSV (padrão: 1).",
+    )
+    parser.add_argument(
+        "--col-linha-efd",
+        type=int,
+        default=2,
+        metavar="N",
+        help="Índice 0-based da coluna Nº da Linha da EFD (padrão: 2).",
+    )
+    parser.add_argument(
+        "--col-registro",
+        type=int,
+        default=13,
+        metavar="N",
+        help="Índice 0-based da coluna Registro (padrão: 13).",
+    )
+    parser.add_argument(
+        "--col-cnpj",
+        type=int,
+        default=17,
+        metavar="N",
+        help="Índice 0-based da coluna CNPJ do Participante (padrão: 17).",
+    )
+    parser.add_argument(
+        "--col-cpf",
+        type=int,
+        default=18,
+        metavar="N",
+        help="Índice 0-based da coluna CPF do Participante (padrão: 18).",
+    )
+    parser.add_argument(
+        "--col-nome",
+        type=int,
+        default=19,
+        metavar="N",
+        help="Índice 0-based da coluna Nome do Participante (padrão: 19).",
+    )
     parser.add_argument(
         "--max-exemplos",
-        type=int,
+        type=inteiro_nao_negativo,
         default=25,
-        help="Quantidade máxima de divergências/empates detalhados no relatório (padrão: 25)",
+        metavar="N",
+        help="Quantidade máxima de divergências detalhadas (padrão: 25; 0 = todas).",
     )
     parser.add_argument(
+        "-m",
         "--mostrar-empates",
-        action="store_true",
-        help="Exibe casos em que o nome eleito por consenso veio de empate no 0150.",
+        nargs="?",
+        const=-1,  # sentinela quando passado sem N: usa --max-exemplos
+        default=None,
+        type=inteiro_nao_negativo,
+        metavar="N",
+        help=(
+            "Exibe até N casos em que o nome eleito veio de empate no 0150 "
+            "(sem N, usa --max-exemplos; 0 = todos)."
+        ),
     )
+    parser.add_argument(
+        "-e",
+        "--exemplos",
+        action="store_true",
+        help="Exibe exemplos práticos de uso e sai.",
+    )
+    parser.add_argument(
+        "-h",
+        "--help",
+        action="help",
+        help="Exibe esta mensagem de ajuda e sai.",
+    )
+    return parser
+
+
+def main() -> int:
+    parser = criar_parser()
     args = parser.parse_args()
+
+    if args.exemplos:
+        print(EXEMPLOS_USO, end="")
+        return 0
 
     if not args.csv.is_file():
         print(f"ERRO: arquivo CSV não encontrado: {args.csv}", file=sys.stderr)
@@ -376,16 +535,7 @@ def main() -> int:
         print(f"ERRO: diretório SPED não encontrado: {args.sped_dir}", file=sys.stderr)
         return 1
 
-    speds_disponiveis = {
-        p.name: p for p in sorted(args.sped_dir.glob("PISCOFINS*.txt")) if p.is_file()
-    }
-    if not speds_disponiveis:
-        print(
-            f"ERRO: nenhum arquivo PISCOFINS*.txt encontrado em {args.sped_dir}",
-            file=sys.stderr,
-        )
-        return 1
-
+    speds_indexados = indexar_speds(args.sped_dir)
     cache_sped: dict[str, DadosSped] = {}
     speds_ausentes: set[str] = set()
 
@@ -421,15 +571,19 @@ def main() -> int:
                 linhas_malformadas += 1
                 continue
 
-            nome_arquivo = Path(row[cols["arquivo"]].strip()).name
-            if nome_arquivo not in cache_sped:
-                caminho_sped = speds_disponiveis.get(nome_arquivo)
-                if caminho_sped is None:
-                    speds_ausentes.add(nome_arquivo)
+            raw_arquivo = row[cols["arquivo"]].strip()
+            if raw_arquivo not in cache_sped:
+                if raw_arquivo in speds_ausentes:
                     continue
-                cache_sped[nome_arquivo] = carregar_sped(caminho_sped)
+                caminho_sped = resolver_caminho_sped(
+                    raw_arquivo, args.sped_dir, speds_indexados
+                )
+                if caminho_sped is None:
+                    speds_ausentes.add(raw_arquivo)
+                    continue
+                cache_sped[raw_arquivo] = carregar_sped(caminho_sped)
 
-            dados_sped = cache_sped[nome_arquivo]
+            dados_sped = cache_sped[raw_arquivo]
             registro = row[cols["registro"]].strip().upper()
             num_linha_efd_str = row[cols["linha_efd"]].strip()
             num_linha_efd = (
@@ -495,7 +649,7 @@ def main() -> int:
                     linhas_ok_com_empate += 1
                     empates_validados[
                         (
-                            nome_arquivo,
+                            raw_arquivo,
                             tipo_doc,
                             doc_chave,
                             res_consolidado.documento,
@@ -504,7 +658,7 @@ def main() -> int:
                     ] += 1
             else:
                 divergencias[
-                    (nome_arquivo, tipo_doc, doc_chave, origem, nome_csv, nome_esperado)
+                    (raw_arquivo, tipo_doc, doc_chave, origem, nome_csv, nome_esperado)
                 ].append((num_linha_csv, registro, num_linha_efd))
 
     total_divergencias = sum(len(v) for v in divergencias.values())
@@ -513,7 +667,7 @@ def main() -> int:
     print("AUDITORIA: nomes-mais-frequentes.py")
     print("======================================================================")
     print(f"CSV analisado          : {args.csv}")
-    print(f"SPEDs no diretório     : {len(speds_disponiveis)}")
+    print(f"SPEDs no diretório     : {len(speds_indexados)}")
     print(f"SPEDs usados no CSV    : {len(cache_sped)}")
     print(f"Total de linhas no CSV : {total_linhas_csv}")
     print(f"  - Corretas (OK)      : {linhas_ok}")
@@ -529,18 +683,24 @@ def main() -> int:
     )
 
     if speds_ausentes:
-        print(
-            "\nAVISO: arquivos SPED referenciados no CSV e não encontrados em --sped-dir:"
-        )
+        print("\nAVISO: arquivos SPED referenciados no CSV e não encontrados:")
         for arq in sorted(speds_ausentes):
             print(f"  - {arq}")
 
-    if args.mostrar_empates and empates_validados:
+    if args.mostrar_empates is not None:
+        limite_empates = (
+            args.max_exemplos if args.mostrar_empates == -1 else args.mostrar_empates
+        )
+        lista_empates = sorted(empates_validados.items())
+        exibidos = (
+            lista_empates if limite_empates == 0 else lista_empates[:limite_empates]
+        )
+        rotulo_limite = "todos" if limite_empates == 0 else f"N={limite_empates}"
         print(
-            f"\nExemplos de empates resolvidos corretamente (até {args.max_exemplos}):"
+            f"\nEmpates resolvidos no 0150 (exibindo {len(exibidos)} de {len(lista_empates)}; {rotulo_limite}):"
         )
         for idx, ((arq, tipo_doc, doc_csv, doc_voto, eleito), qtd_linhas) in enumerate(
-            sorted(empates_validados.items())[: args.max_exemplos], start=1
+            exibidos, start=1
         ):
             res = cache_sped[arq].consolidados.get(doc_voto)
             candidatos_fmt = (
@@ -548,22 +708,29 @@ def main() -> int:
                 if res
                 else ""
             )
+            nome_curto = Path(arq).name
+            if len(nome_curto) > 31:
+                nome_curto = f"{nome_curto[:31]}..."
             print(
-                f"  [{idx:02}] {arq[:31]}... | {tipo_doc} {doc_csv} (voto em {doc_voto}) | {qtd_linhas} linha(s) CSV"
+                f"  [{idx:02}] {nome_curto} | {tipo_doc} {doc_csv} (voto em {doc_voto}) | {qtd_linhas} linha(s) CSV"
             )
             print(f"       eleito={eleito!r} | candidatos=[{candidatos_fmt}]")
 
     if divergencias:
-        print(f"\nDIVERGÊNCIAS ENCONTRADAS (até {args.max_exemplos} casos distintos):")
+        lista_div = sorted(
+            divergencias.items(), key=lambda item: (-len(item[1]), item[0])
+        )
+        exibidas_div = (
+            lista_div if args.max_exemplos == 0 else lista_div[: args.max_exemplos]
+        )
+        rotulo_div = "todas" if args.max_exemplos == 0 else f"N={args.max_exemplos}"
+        print(
+            f"\nDIVERGÊNCIAS ENCONTRADAS (exibindo {len(exibidas_div)} de {len(lista_div)}; {rotulo_div}):"
+        )
         for idx, (
             (arq, tipo_doc, doc, origem, nome_csv, nome_esp),
             linhas_afetadas,
-        ) in enumerate(
-            sorted(divergencias.items(), key=lambda item: (-len(item[1]), item[0]))[
-                : args.max_exemplos
-            ],
-            start=1,
-        ):
+        ) in enumerate(exibidas_div, start=1):
             amostra = ", ".join(
                 f"csv:{nc} (reg={reg}, efd:{ne} -> sped:{cache_sped[arq].reg_por_linha.get(ne, '?')})"
                 for nc, reg, ne in linhas_afetadas[:3]
@@ -592,7 +759,7 @@ def main() -> int:
         print("======================================================================")
         return 1
 
-    if speds_ausentes or linhas_malformadas:
+    if speds_ausentes or linhas_malformadas or linhas_ok == 0:
         print("======================================================================")
         return 1
 
