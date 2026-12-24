@@ -18,6 +18,7 @@ use crate::{
             AcumuladoCST, ConsolidacaoCST, acumular_cst, finalizar_cst, mesclar_cst,
         },
     },
+    sysmem::{criar_pool_rayon, planejar_paralelismo, processar_arquivos_em_paralelo},
     write_xlsx,
 };
 
@@ -36,8 +37,8 @@ pub fn executar_programa(config: &AppConfig, write: &mut dyn Write) -> EFDResult
         EFDError::DirectoryCreationFailed(config.output_dir.display().to_string(), e)
     })?;
 
-    let planejamento = crate::sysmem::planejar_paralelismo(config, &config.all_files);
-    let pool = crate::sysmem::criar_pool_rayon(planejamento.threads_pool, "não-streaming")?;
+    let planejamento = planejar_paralelismo(config, &config.all_files);
+    let pool = criar_pool_rayon(planejamento.threads_pool, "não-streaming")?;
     log::debug!(
         "Paralelismo não-streaming: {} arquivo(s) simultâneo(s), {} workers Rayon.",
         planejamento.arquivos_simultaneos,
@@ -224,7 +225,7 @@ fn analyze_all_files(
 
     // Parsing, análise e acumulação por arquivo: uma única varredura de `all_docs`.
     let inicio_analise = std::time::Instant::now();
-    let mut analisados: Vec<ArquivoAnalisado> = crate::sysmem::processar_arquivos_em_paralelo(
+    let mut analisados: Vec<ArquivoAnalisado> = processar_arquivos_em_paralelo(
         arquivos_efd,
         pool,
         arquivos_simultaneos,
