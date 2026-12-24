@@ -157,8 +157,8 @@ fn orcamento_utilizavel_compartilha_o_teto_de_90_por_cento() {
         max_ram_bytes: 1_000,
         ..Default::default()
     };
-    assert_eq!(limitar_90(1_000), 900);
-    assert_eq!(orcamento_utilizavel(&config), limitar_90(1_000));
+    assert_eq!(limitar_ram(1_000), 900);
+    assert_eq!(orcamento_utilizavel(&config), limitar_ram(1_000));
 }
 
 /// Executa `f` em outra thread e falha se ela não concluir em 5 segundos.

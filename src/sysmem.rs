@@ -100,17 +100,17 @@ pub fn orcamento_de_ram() -> u64 {
 
 /// Limite máximo utilizável de RAM em bytes: 90% da RAM disponível.
 pub fn orcamento_utilizavel(config: &AppConfig) -> u64 {
-    limitar_90(config.max_ram_bytes)
+    limitar_ram(config.max_ram_bytes)
 }
 
 /// Teto de 90% aplicado a um orçamento de RAM em bytes.
-fn limitar_90(bytes: u64) -> u64 {
+fn limitar_ram(bytes: u64) -> u64 {
     (bytes as f64 * FRACAO_MAX_RAM_DISPONIVEL).floor() as u64
 }
 
 /// Orçamento de RAM disponível neste instante (90%), reavaliado a cada chamada.
 fn orcamento_atual() -> u64 {
-    limitar_90(orcamento_bruto(ram_do_sistema()))
+    limitar_ram(orcamento_bruto(ram_do_sistema()))
 }
 
 /// Admissão por RAM real: aguarda até que o pico estimado do próximo arquivo
