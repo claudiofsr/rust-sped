@@ -23,7 +23,7 @@ Trata-se de auditoria fiscal: nada pode ser inventado.
 
 Exceções (lista fechada):
 
-1. (src/structures/sped_context.rs) fn consolidar_nomes_mais_frequentes() (maioria simples, sem empates)
+1. (src/structures/sped_context.rs) fn consolidar_nomes_mais_frequentes() (maioria simples, desempate alfanumérico)
 2. Data de Emissão: quando nem o registro nem o seu registro pai declaram a data,
    usar o Período de Apuração (campo DT_INI do registro 0000). Vale somente para
    a Data de Emissão; a Data de Entrada ausente permanece None.
